@@ -526,7 +526,7 @@ export class GhGitHubReader implements T.GitHubReader {
     const sha = pr.stdout.trim();
     if (pr.code !== 0 || !sha)
       return { kind: "unusable", exitCode: pr.code, stderr: pr.stderr };
-    const runs = await run(["gh", "api", "--paginate", `repos/${repo}/commits/${sha}/check-runs?per_page=100`, "--jq", ".check_runs[]"]);
+    const runs = await run(["gh", "api", "--paginate", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, "--jq", ".workflow_runs[]"]);
     const status = await run(["gh", "api", `repos/${repo}/commits/${sha}/status`]);
     if (runs.code !== 0) return { kind: "unusable", exitCode: runs.code, stderr: runs.stderr };
     if (status.code !== 0) return { kind: "unusable", exitCode: status.code, stderr: status.stderr };
@@ -538,7 +538,7 @@ export class GhGitHubReader implements T.GitHubReader {
     };
     const checks: unknown[] = [];
     for (const line of runs.stdout.split("\n").filter((l) => l.trim())) {
-      const r = record(parseJson(line, "check-run"), "check-run");
+      const r = record(parseJson(line, "workflow-run"), "workflow-run");
       const conclusion = typeof r.conclusion === "string" ? r.conclusion : null;
       const st = typeof r.status === "string" ? r.status : "queued";
       checks.push({
