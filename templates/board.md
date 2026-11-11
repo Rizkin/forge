@@ -17,13 +17,20 @@ dv.paragraph(`**${n("done")}/${t.length} done** · doing ${n("doing")} · blocke
 ```
 
 ## Hill chart
+One row per Story (done tasks / all tasks).
 ```dataviewjs
 const P = "PROJECT";
 const t = dv.pages(`"Forge/${P}"`).where(p => p.type === "task");
-const d = t.where(p => p.status === "done").length, tot = t.length || 1;
-const pos = Math.round((d / tot) * 20);
-const line = Array.from({length: 21}, (_, i) => i === pos ? "●" : (i === 10 ? "▲" : "─")).join("");
-dv.paragraph("`" + line + "`\n`figuring it out ← ▲ → making it happen` (" + d + "/" + tot + ")");
+const key = p => String(p.story ?? "(no story)");
+const stories = [...new Set(t.map(key).values)].sort();
+const row = (name, ts) => {
+  const d = ts.where(p => p.status === "done").length, tot = ts.length || 1;
+  const pos = Math.round((d / tot) * 20);
+  const line = Array.from({length: 21}, (_, i) => i === pos ? "●" : (i === 10 ? "▲" : "─")).join("");
+  return [name, "`" + line + "`", `${d}/${ts.length}`];
+};
+dv.table(["Story", "figuring it out ← ▲ → making it happen", "Done"],
+  [row("**All**", t), ...stories.map(s => row(s, t.where(p => key(p) === s)))]);
 ```
 
 ## Board
@@ -41,5 +48,5 @@ const card = p => {
 };
 const lists = cols.map(([_, s]) => t.where(p => p.status === s).map(card).values);
 const rows = Math.max(1, ...lists.map(l => l.length));
-dv.table(cols.map(c => c[0]), Array.from({length: rows}, (_, i) => lists.map(l => l[i] ?? "")));
+dv.table(cols.map((c, i) => `${c[0]} (${lists[i].length})`), Array.from({length: rows}, (_, i) => lists.map(l => l[i] ?? "")));
 ```
