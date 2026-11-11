@@ -36,7 +36,27 @@ command -v codex >/dev/null && [ -n "${OPENAI_API_KEY:-}" -o -d "$HOME/.codex" ]
 command -v kimi  >/dev/null && pass "reviewer kimi (cli)" || skip "reviewer kimi unavailable"
 [ -n "${ZAI_API_TOKEN:-}" ] && pass "reviewer/tier2 zai token set" || skip "zai token not set"
 # builders
-command -v opencode >/dev/null && [ -n "${OPENCODE_API_TOKEN:-}" ] && pass "tier3 opencode" || skip "tier3 opencode unavailable"
+# opencode: resolve through a login shell (nvm paths change on Node upgrades), record in config.toml
+OC=$(bash -lc 'command -v opencode' 2>/dev/null | tail -1)
+if [ -n "$OC" ] && [ -x "$OC" ]; then
+  python3 - "$CFG" "$OC" <<'PY' 2>/dev/null
+import re,sys,os
+p,oc=sys.argv[1:3]
+s=open(p).read()
+new=f'opencode_bin = "{oc}"\nopencode_path_dir = "{os.path.dirname(oc)}"\n'
+s=re.sub(r'^opencode_bin = .*\n(opencode_path_dir = .*\n)?','',s,flags=re.M)
+s=re.sub(r'(^opencode_key_var = .*\n)',lambda m:m.group(1)+new,s,count=1,flags=re.M)
+open(p,'w').write(s)
+PY
+  [ -n "${OPENCODE_API_TOKEN:-}" ] && pass "tier3 opencode ($OC)" || skip "tier3 opencode found at $OC but OPENCODE_API_TOKEN not set"
+else
+  fail "tier3 opencode not found: 'bash -lc \"command -v opencode\"' returned nothing" "Install opencode (npm install -g opencode-ai; forge asks first) and make sure its bin dir is on PATH in your login shell (~/.profile or ~/.bashrc loads nvm)"
+fi
+if [ -e "$HOME/.claude/skills/forge/.git/opencode" ]; then
+  fail "stray opencode marker at ~/.claude/skills/forge/.git/opencode (opencode ran inside the forge repo)" "Delete ~/.claude/skills/forge/.git/opencode, then check 'git -C ~/.claude/skills/forge status' and the worktree path passed to bin/build"
+else
+  pass "no opencode marker in forge repo"
+fi
 command -v cmd >/dev/null && [ -n "${CC_API_TOKEN:-}" ] && pass "tier3 command-code" || skip "tier3 command-code unavailable"
 [ -d "$HOME/.claude-zai" ] && pass "tier2 config dir" || skip "tier2 ~/.claude-zai missing"
 command -v bun >/dev/null && pass "bun (watch-pr)" || skip "bun missing (watch-pr optional)"
