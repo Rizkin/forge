@@ -20,7 +20,7 @@ Stages: 1 Shape · 2 Specify & design · 3 De-risk · 4 Build in slices · 5 Int
 Symlinks: `~/.claude/skills/forge-setup` → `forge/commands/forge-setup`, and likewise for the other two.
 
 ## Models
-Judgment: Opus. Status and vault writes: Haiku subagents. Build tiers: 1 Sonnet via `claude -p` (subscription login), 2 GLM through a separate Claude Code process on Z.ai, 3 opencode / Command Code / GLM. Reviewers: families other than the session's and the builder's, N=3 by default (`bin/review`). Details: `reference/tiers.md`.
+Judgment: Opus. Status and vault writes: Haiku subagents. Build tiers: 1 Sonnet via `claude -p` (subscription login), 2 GLM through a separate Claude Code process on Z.ai, 3 opencode (Go) → Command Code (bubblewrap-sandboxed `--yolo`) → GLM. Reviewers: families other than the session's and the builder's, N=3 by default (`bin/review`). Details: `reference/tiers.md`.
 
 ## Config and secrets
 - Config: `~/.config/forge/config.toml` (no secrets).

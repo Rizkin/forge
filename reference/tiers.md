@@ -23,3 +23,7 @@ Families: openai (`codex`), kimi (`kimi -p`), zai (direct API), anthropic (`clau
 - Secret scan runs on every diff before it is sent to a provider; `.env` and secrets files are never sent.
 - Builders get the Task brief, not the whole conversation.
 - A tier that fails the same gate twice: stop, test the shared assumption, then re-tier or re-spec.
+
+## Command Code (Tier 3, sandboxed)
+
+Runs with `--yolo` only inside bubblewrap (`bin/build` refuses without `bwrap` and never falls back to plain `--yolo`). Sandbox: worktree read-write (plus the repo's git store, with `config` and `hooks` read-only so commits work); `/usr`, an allowlist of `/etc`, and the node install read-only; HOME is an empty tmpfs; no secrets file, gh login, ssh or forge repo visible; env is PATH, HOME, TERM, `COMMAND_CODE_API_KEY` plus non-secret git identity; network on, no git credentials, so it can commit but not push. `--scope GLOBS` is required: after the run `bin/build` fails if any changed path is outside the scope or any ref other than the worktree branch moved. Then the usual verifier, reviewers, CI gate. Model `deepseek/deepseek-v4.1-flash` (family deepseek, printed as `builder_family`). Proof: `python3 tests/sandbox_proof.py <worktree>`.

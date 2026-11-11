@@ -57,7 +57,9 @@ if [ -e "$HOME/.claude/skills/forge/.git/opencode" ]; then
 else
   pass "no opencode marker in forge repo"
 fi
-command -v cmd >/dev/null && [ -n "${CC_API_TOKEN:-}" ] && pass "tier3 command-code" || skip "tier3 command-code unavailable"
+command -v bwrap >/dev/null && bwrap --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin --unshare-pid --die-with-parent /usr/bin/true 2>/dev/null \
+  && pass "bubblewrap runs" || fail "bubblewrap missing or cannot run (Command Code only runs sandboxed)" "sudo apt install bubblewrap (forge asks first); if it cannot run under WSL, Command Code stays disabled"
+bash -lc 'command -v cmd' >/dev/null 2>&1 && [ -n "${CC_API_TOKEN:-}" ] && pass "tier3 command-code (sandboxed --yolo)" || skip "tier3 command-code unavailable"
 [ -d "$HOME/.claude-zai" ] && pass "tier2 config dir" || skip "tier2 ~/.claude-zai missing"
 command -v bun >/dev/null && pass "bun (watch-pr)" || skip "bun missing (watch-pr optional)"
 command -v playwright >/dev/null && pass "playwright" || skip "playwright not installed (installed on demand, asks first)"
