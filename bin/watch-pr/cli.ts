@@ -116,9 +116,9 @@ export function parseArgs(
     )
     .option(
       "--timeout <seconds>",
-      "deadline; 0 disables it",
+      "overall deadline in seconds; 0 disables it",
       nonNegativeNumber,
-      0
+      1800
     )
     .option(
       "--max-query-errors <count>",

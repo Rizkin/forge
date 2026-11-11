@@ -67,7 +67,7 @@ function threadLine(thread: T.ReviewThread): string {
 type StatusQueryBlocker = {
   readonly kind: "status-query";
   readonly failures: number;
-  readonly failure: { readonly detail: string };
+  readonly failure: T.QueryFailure;
 };
 function renderBlocker(blocker: T.MergeBlocker | StatusQueryBlocker): string {
   switch (blocker.kind) {
@@ -118,6 +118,13 @@ function renderBlocker(blocker: T.MergeBlocker | StatusQueryBlocker): string {
       ].join("\n");
     }
     case "status-query":
+      if (blocker.failure.kind === "permanent")
+        return [
+          "BLOCKER: permission-denied (not retried)",
+          `missing_permission=${blocker.failure.permission}`,
+          `detail=${blocker.failure.detail}`,
+          "action=grant that permission to the GitHub token (or re-login), then rearm",
+        ].join("\n");
       return [
         "BLOCKER: status-query",
         `failures=${blocker.failures}`,
@@ -143,7 +150,7 @@ export function renderPretty(verdict: T.WatcherVerdict): string {
     case "ADVANCE":
       return `ADVANCE: merged #${verdict.merged.number}; next=#${verdict.frontier.number}; remaining=${verdict.remaining}\n`;
     case "RETRY":
-      return `RETRY: GitHub status query failed; retrying in ${verdict.retryInSeconds}s\ndetail=${verdict.failure.detail}\n`;
+      return `RETRY ${verdict.consecutiveFailures}/${verdict.maxQueryErrors}: transient GitHub error; retrying in ${verdict.retryInSeconds}s\ndetail=${verdict.failure.detail}\n`;
     case "BLOCKER":
       return `${renderBlocker(verdict.blocker)}\n`;
     case "READY": {

@@ -225,6 +225,13 @@ export type QueryFailure =
       readonly detail: string;
     }
   | {
+      readonly kind: "permanent";
+      readonly retryable: false;
+      readonly detail: string;
+      readonly permission: string;
+      readonly code: number;
+    }
+  | {
       readonly kind: "invalid-context-url";
       readonly retryable: false;
       readonly detail: string;
@@ -300,6 +307,7 @@ export type ProgressVerdict =
   | (Progress<"RETRY"> & {
       readonly failure: QueryFailure;
       readonly consecutiveFailures: number;
+      readonly maxQueryErrors: number;
       readonly retryInSeconds: number;
     });
 export type BlockerVerdict =

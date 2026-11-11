@@ -396,6 +396,7 @@ async function pollUntilTerminal<V>(args: {
           terminal: false,
           failure: error.failure,
           consecutiveFailures: failures,
+          maxQueryErrors: args.options.maxQueryErrors,
           retryInSeconds,
         })
       );

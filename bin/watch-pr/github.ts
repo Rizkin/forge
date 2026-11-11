@@ -59,16 +59,37 @@ function parseJson(text: string, label: string): unknown {
     });
   }
 }
+const PERMANENT_ERR = /HTTP (401|403|404)|Resource not accessible|Bad credentials|Not Found|requires authentication/i;
+const TRANSIENT_ERR = /rate limit|abuse detection|secondary|HTTP 5\d\d|time(d)? ?out|ECONN|EAI_AGAIN|connection reset|temporar/i;
+export function permissionFor(detail: string): string {
+  const d = detail.toLowerCase();
+  if (d.includes("actions/runs")) return "Actions: Read";
+  if (d.includes("/status")) return "Commit statuses: Read";
+  if (d.includes("check-runs")) return "Checks: Read";
+  if (d.includes("graphql") || d.includes("pr view") || d.includes("pr list") || d.includes("/pulls/"))
+    return "Pull requests: Read";
+  return "Metadata: Read (and Contents: Read)";
+}
+export function classifyFailure(
+  argv: readonly string[],
+  code: number,
+  stderr: string
+): T.QueryFailure {
+  const detail = firstLine(stderr) || `${argv.join(" ")} exited ${code}`;
+  if (PERMANENT_ERR.test(stderr) && !TRANSIENT_ERR.test(stderr))
+    return {
+      kind: "permanent",
+      retryable: false,
+      code,
+      detail: `${detail} [${argv.join(" ").slice(0, 120)}]`,
+      permission: permissionFor(argv.join(" ")),
+    };
+  return { kind: "command-exit", retryable: true, code, detail };
+}
 async function runJson(argv: readonly [string, ...string[]]): Promise<unknown> {
   const result = await run(argv);
   if (result.code !== 0)
-    throw new WatcherQueryError({
-      kind: "command-exit",
-      retryable: true,
-      code: result.code,
-      detail:
-        firstLine(result.stderr) || `${argv.join(" ")} exited ${result.code}`,
-    });
+    throw new WatcherQueryError(classifyFailure(argv, result.code, result.stderr));
   return parseJson(result.stdout, argv.join(" "));
 }
 function raw(value: unknown): string {
@@ -525,11 +546,11 @@ export class GhGitHubReader implements T.GitHubReader {
     const pr = await run(["gh", "api", `repos/${repo}/pulls/${context.number}`, "--jq", ".head.sha"]);
     const sha = pr.stdout.trim();
     if (pr.code !== 0 || !sha)
-      return { kind: "unusable", exitCode: pr.code, stderr: pr.stderr };
+      throw new WatcherQueryError(classifyFailure(["gh", "api", `repos/${repo}/pulls/${context.number}`], pr.code, pr.stderr));
     const runs = await run(["gh", "api", "--paginate", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, "--jq", ".workflow_runs[]"]);
     const status = await run(["gh", "api", `repos/${repo}/commits/${sha}/status`]);
-    if (runs.code !== 0) return { kind: "unusable", exitCode: runs.code, stderr: runs.stderr };
-    if (status.code !== 0) return { kind: "unusable", exitCode: status.code, stderr: status.stderr };
+    if (runs.code !== 0) throw new WatcherQueryError(classifyFailure(["gh", "api", `repos/${repo}/actions/runs`], runs.code, runs.stderr));
+    if (status.code !== 0) throw new WatcherQueryError(classifyFailure(["gh", "api", `repos/${repo}/commits/${sha}/status`], status.code, status.stderr));
     const bucket = (state: string, conclusion: string | null): string => {
       if (state !== "completed") return "pending";
       if (conclusion === "success") return "pass";

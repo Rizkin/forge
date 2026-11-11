@@ -6,12 +6,18 @@ RUNS = f"repos/o/r/actions/runs?head_sha={SHA}&per_page=100"
 STATUS = f"repos/o/r/commits/{SHA}/status"
 
 
+ENV = {"FORGE_CI_GATE_PAUSE": "0"}
+
+
 def run(fixture):
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump(fixture, f)
     r = subprocess.run([sys.executable, GATE, "o/r", SHA], capture_output=True, text=True,
-                       env={**os.environ, "FORGE_CI_GATE_FIXTURE": f.name})
+                       env={**os.environ, **ENV, "FORGE_CI_GATE_FIXTURE": f.name})
     os.unlink(f.name)
+    if os.path.exists(f.name + ".n"):
+        os.unlink(f.name + ".n")
+    run.stderr = r.stderr
     return r.returncode, r.stdout
 
 
@@ -45,6 +51,36 @@ class CiGate(unittest.TestCase):
 
     def test_failing_commit_status_refuses(self):
         self.assertEqual(run({RUNS: {"workflow_runs": [good_run()]}, STATUS: {"total_count": 1, "state": "failure"}})[0], 1)
+
+
+class ErrorClasses(unittest.TestCase):
+    def test_403_fails_fast_naming_permission(self):
+        code, out = run({RUNS: "ERROR gh api: Resource not accessible by personal access token (HTTP 403)"})
+        self.assertEqual(code, 1)
+        self.assertIn("Actions: Read", out)
+        self.assertNotIn("RETRY", run.stderr)
+
+    def test_404_is_permanent(self):
+        code, out = run({RUNS: {"seq": ["ERROR HTTP 404 Not Found"]}})
+        self.assertEqual(code, 1)
+        self.assertIn("not retried", out)
+
+    def test_transient_then_ok_retries_visibly(self):
+        code, _ = run({RUNS: {"seq": ["ERROR HTTP 502 Bad Gateway", {"workflow_runs": [good_run()]}]},
+                       STATUS: {"total_count": 0, "state": "pending"}})
+        self.assertEqual(code, 0)
+        self.assertIn("RETRY 1/5", run.stderr)
+
+    def test_transient_forever_gives_up_after_budget(self):
+        code, out = run({RUNS: {"seq": ["ERROR HTTP 503"]}})
+        self.assertEqual(code, 1)
+        self.assertIn("after 5 attempt", out)
+        self.assertIn("RETRY 4/5", run.stderr)
+
+    def test_rate_limit_403_is_transient(self):
+        code, _ = run({RUNS: {"seq": ["ERROR HTTP 403: API rate limit exceeded", {"workflow_runs": [good_run()]}]},
+                       STATUS: {"total_count": 0, "state": "pending"}})
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":

@@ -5,24 +5,72 @@ usage: ci-gate <owner/repo> <head-sha>
 Reads REST only (actions/runs?head_sha=, commits/<sha>/status). Any API error, missing run, or
 non-success conclusion exits non-zero. Tests inject the reader via FORGE_CI_GATE_FIXTURE.
 """
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys, time
 
 OK_CONCLUSIONS = {"success"}
+PERMANENT = re.compile(r"HTTP (401|403|404)|Resource not accessible|Bad credentials|Not Found|requires authentication", re.I)
+TRANSIENT = re.compile(r"rate limit|abuse detection|secondary|HTTP 5\d\d|time(d)? ?out|ECONN|EAI_AGAIN|connection reset|temporar", re.I)
+MAX_TRIES = int(os.environ.get("FORGE_CI_GATE_TRIES", "5"))
+OVERALL = float(os.environ.get("FORGE_CI_GATE_TIMEOUT", "180"))
+PAUSE = float(os.environ.get("FORGE_CI_GATE_PAUSE", "5"))
 
 
-def api(path):
+class Permanent(RuntimeError):
+    pass
+
+
+def permission_for(path):
+    if "actions/runs" in path:
+        return "Actions: Read"
+    if path.endswith("/status"):
+        return "Commit statuses: Read"
+    if "check-runs" in path:
+        return "Checks: Read"
+    return "Metadata: Read (and Contents: Read)"
+
+
+def classify(path, text):
+    if PERMANENT.search(text) and not TRANSIENT.search(text):
+        return Permanent(f"permission denied, not retried: missing '{permission_for(path)}' on the token ({text[:160]})")
+    return RuntimeError(text)
+
+
+def api_once(path):
     fx = os.environ.get("FORGE_CI_GATE_FIXTURE")
     if fx:
         data = json.load(open(fx))
         if path not in data:
             raise RuntimeError(f"fixture has no {path}")
-        if isinstance(data[path], str) and data[path].startswith("ERROR"):
-            raise RuntimeError(data[path])
-        return data[path]
-    r = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60)
+        v = data[path]
+        if isinstance(v, dict) and "seq" in v:
+            n = int(open(fx + ".n").read()) if os.path.exists(fx + ".n") else 0
+            open(fx + ".n", "w").write(str(n + 1))
+            v = v["seq"][min(n, len(v["seq"]) - 1)]
+        if isinstance(v, str) and v.startswith("ERROR"):
+            raise classify(path, v)
+        return v
+    try:
+        r = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"gh api {path} timed out")
     if r.returncode != 0:
-        raise RuntimeError(f"gh api {path} exit {r.returncode}: {r.stderr.strip()[:200]}")
+        raise classify(path, f"gh api {path} exit {r.returncode}: {r.stderr.strip()[:200]}")
     return json.loads(r.stdout)
+
+
+def api(path):
+    """Permanent errors fail at once; transient ones retry with a visible count until MAX_TRIES or OVERALL seconds."""
+    t0 = time.time()
+    for attempt in range(1, MAX_TRIES + 1):
+        try:
+            return api_once(path)
+        except Permanent:
+            raise
+        except RuntimeError as e:
+            if attempt == MAX_TRIES or time.time() - t0 + PAUSE > OVERALL:
+                raise RuntimeError(f"transient error persisted after {attempt} attempt(s): {e}")
+            print(f"RETRY {attempt}/{MAX_TRIES}: transient error ({str(e)[:120]}); waiting {PAUSE:g}s", file=sys.stderr)
+            time.sleep(PAUSE)
 
 
 def gate(repo, sha):
