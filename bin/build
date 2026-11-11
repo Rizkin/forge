@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""forge builder launcher.
+
+usage: build --tier {1,2,3} --worktree DIR (--prompt TEXT | --prompt-file FILE)
+             [--tool opencode|command-code|glm] [--model M] [--max-turns N] [--dry]
+--dry prints the exact command, working directory and env variable NAMES (never values).
+Runs the builder non-interactively inside DIR. Secrets are passed by environment only.
+"""
+import argparse, os, shlex, subprocess, sys, tomllib
+
+CFG = os.path.expanduser("~/.config/forge/config.toml")
+SECRETS = os.path.expanduser("~/.config/forge/secrets.env")
+STRIP = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
+         "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ZAI_API_TOKEN"]
+ALLOWED = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git add:*)",
+           "Bash(git commit:*)", "Bash(git log:*)", "Bash(ls:*)", "Bash(npm:*)", "Bash(pnpm:*)", "Bash(bun:*)",
+           "Bash(node:*)", "Bash(pytest:*)", "Bash(python3:*)", "Bash(make:*)"]
+DENIED = ["Read(**/.env)", "Read(**/.env.*)", "Edit(**/.env)", "Write(**/.env)", "Edit(**/.env.*)", "Write(**/.env.*)",
+          "Bash(git push:*)", "Bash(rm -rf:*)", "Bash(gh:*)"]
+
+
+def load_env():
+    env = dict(os.environ)
+    if os.path.exists(SECRETS):
+        for line in open(SECRETS):
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:]
+            k, v = line.split("=", 1)
+            env.setdefault(k.strip(), v.strip().strip("'\""))
+    return env
+
+
+def claude_cmd(prompt, model, turns):
+    c = ["claude", "-p", prompt, "--output-format", "text", "--permission-mode", "acceptEdits", "--max-turns", str(turns)]
+    if model:
+        c += ["--model", model]
+    c += ["--allowedTools", *ALLOWED, "--disallowedTools", *DENIED]
+    return c
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tier", type=int, required=True)
+    ap.add_argument("--worktree", required=True)
+    ap.add_argument("--prompt")
+    ap.add_argument("--prompt-file")
+    ap.add_argument("--tool")
+    ap.add_argument("--model")
+    ap.add_argument("--max-turns", type=int, default=40)
+    ap.add_argument("--dry", action="store_true")
+    a = ap.parse_args()
+    prompt = a.prompt if a.prompt is not None else open(a.prompt_file).read()
+    cfg = tomllib.load(open(CFG, "rb"))
+    base = load_env()
+    env = dict(base)
+    shown_env = []
+
+    tool = a.tool
+    if a.tier == 3:
+        t3 = cfg["roles"]["build"]["tier3"]
+        if not tool:
+            tool = next((c for c in t3["candidates"] if c == "glm" or t3["verified"].get(c)), "glm")
+        if tool == "glm":
+            a.tier = 2
+        print(f"tier3 tool: {tool}", file=sys.stderr)
+
+    if a.tier == 1:
+        for k in STRIP:
+            env.pop(k, None)
+        cmd = claude_cmd(prompt, a.model or cfg["roles"]["build"]["tier1"]["model"], a.max_turns)
+        shown_env = [f"unset {', '.join(STRIP)}"]
+    elif a.tier == 2:
+        t2 = cfg["roles"]["build"]["tier2"]
+        env.pop("ANTHROPIC_API_KEY", None)
+        env["CLAUDE_CONFIG_DIR"] = os.path.expanduser(t2["config_dir"])
+        env["ANTHROPIC_BASE_URL"] = t2["base_url"]
+        if not base.get("ZAI_API_TOKEN"):
+            sys.exit("FAIL: ZAI_API_TOKEN not set")
+        env["ANTHROPIC_AUTH_TOKEN"] = base["ZAI_API_TOKEN"]
+        for k, v in t2.get("extra_env", {}).items():
+            env[k] = v
+        glm = a.model or base.get("GLM_MODEL")
+        if glm:
+            for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+                env[k] = glm
+        cmd = claude_cmd(prompt, None, a.max_turns)
+        shown_env = ["CLAUDE_CONFIG_DIR=" + t2["config_dir"], "ANTHROPIC_BASE_URL=" + t2["base_url"],
+                     "ANTHROPIC_AUTH_TOKEN=<from ZAI_API_TOKEN>", "API_TIMEOUT_MS", "ANTHROPIC_API_KEY removed"]
+    elif a.tier == 3:
+        if tool == "opencode":
+            env["OPENCODE_API_KEY"] = base.get("OPENCODE_API_TOKEN", "")
+            cmd = ["opencode", "run", "-m", a.model or "opencode/beam-free", prompt]
+            shown_env = ["OPENCODE_API_KEY=<from OPENCODE_API_TOKEN>"]
+        elif tool == "command-code":
+            env["COMMAND_CODE_API_KEY"] = base.get("CC_API_TOKEN", "")
+            cmd = ["cmd", "-p", prompt, "--max-turns", str(a.max_turns), "--no-session", "--skip-onboarding", "--accept-edits"]
+            if a.model:
+                cmd += ["-m", a.model]
+            shown_env = ["COMMAND_CODE_API_KEY=<from CC_API_TOKEN>"]
+        else:
+            sys.exit(f"unknown tier3 tool: {tool}")
+    else:
+        sys.exit("tier must be 1, 2 or 3")
+
+    if a.dry:
+        printable = [("<PROMPT>" if x == prompt else x) for x in cmd]
+        print("cwd:", os.path.abspath(a.worktree))
+        print("env:", "; ".join(shown_env))
+        print("cmd:", " ".join(shlex.quote(x) for x in printable))
+        return
+    r = subprocess.run(cmd, cwd=a.worktree, env=env)
+    sys.exit(r.returncode)
+
+
+main()

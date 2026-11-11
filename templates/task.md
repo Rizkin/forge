@@ -1,0 +1,25 @@
+---
+type: task
+status: todo
+stage: 4
+tier: 2
+story: "[[Story-SLUG]]"
+epic: "[[Epic-SLUG]]"
+project: PROJECT
+pr: 
+blocked_by: []
+updated: DATE
+---
+# T-NNN: TITLE
+
+**Parent:** [[Story-SLUG]] / [[Epic-SLUG]]
+**What to build:** end-to-end behavior, from the user's view.
+**Test seam:** the confirmed public boundary.
+**Tier:** N because REASON.
+
+## Acceptance criteria
+- [ ] 
+- [ ] 
+
+## Notes for a cold start
+Glossary terms, ADRs, files to read first.

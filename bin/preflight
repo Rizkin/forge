@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# forge preflight: strict, fail closed. PASS/FAIL/SKIP per check; never prints secret values.
+# exit 1 if any FAIL. Human-only steps are printed as a short walkthrough at the end.
+CFG="$HOME/.config/forge/config.toml"
+SEC="$HOME/.config/forge/secrets.env"
+fails=0; steps=()
+pass(){ printf 'PASS  %s\n' "$1"; }
+skip(){ printf 'SKIP  %s\n' "$1"; }
+fail(){ printf 'FAIL  %s\n' "$1"; fails=$((fails+1)); [ -n "$2" ] && steps+=("$2"); }
+
+[ -r "$CFG" ] && python3 -c "import tomllib,sys;tomllib.load(open('$CFG','rb'))" 2>/dev/null \
+  && pass "config.toml parses" || fail "config.toml missing or invalid" "Run /forge-setup to create ~/.config/forge/config.toml"
+
+if [ -f "$SEC" ]; then
+  mode=$(stat -c %a "$SEC")
+  [ "$mode" = "600" ] && pass "secrets.env mode 600" || fail "secrets.env mode is $mode" "chmod 600 $SEC"
+  set -a; . "$SEC" 2>/dev/null; set +a
+else
+  fail "secrets.env missing" "Create $SEC (chmod 600) with NAME=value lines; forge reads names only"
+fi
+
+for b in git gh python3 claude; do
+  command -v $b >/dev/null && pass "$b present" || fail "$b missing" "Install $b (forge will ask before installing)"
+done
+gh auth status >/dev/null 2>&1 && pass "gh authenticated" || fail "gh not authenticated" "Run: gh auth login"
+
+# vault fence: only the Forge dir and the dataview folder existence
+VAULT=$(python3 -c "import tomllib;c=tomllib.load(open('$CFG','rb'))['vault'];print(c['path']+'/'+c['forge_dir'])" 2>/dev/null)
+ROOT=${VAULT%/Forge}
+[ -d "$VAULT" ] && [ -w "$VAULT" ] && pass "vault Forge dir writable" || fail "vault Forge dir missing or not writable" "Create $VAULT in Obsidian's vault"
+[ -d "$ROOT/.obsidian/plugins/dataview" ] && pass "Dataview plugin installed" \
+  || fail "Dataview plugin not found" "In Obsidian: Settings > Community plugins > Browse > Dataview > Install > Enable; then Dataview settings > enable JavaScript queries"
+
+# reviewers (names only)
+command -v codex >/dev/null && [ -n "${OPENAI_API_KEY:-}" -o -d "$HOME/.codex" ] && pass "reviewer openai (codex)" || skip "reviewer openai unavailable"
+command -v kimi  >/dev/null && pass "reviewer kimi (cli)" || skip "reviewer kimi unavailable"
+[ -n "${ZAI_API_TOKEN:-}" ] && pass "reviewer/tier2 zai token set" || skip "zai token not set"
+# builders
+command -v opencode >/dev/null && [ -n "${OPENCODE_API_TOKEN:-}" ] && pass "tier3 opencode" || skip "tier3 opencode unavailable"
+command -v cmd >/dev/null && [ -n "${CC_API_TOKEN:-}" ] && pass "tier3 command-code" || skip "tier3 command-code unavailable"
+[ -d "$HOME/.claude-zai" ] && pass "tier2 config dir" || skip "tier2 ~/.claude-zai missing"
+command -v bun >/dev/null && pass "bun (watch-pr)" || skip "bun missing (watch-pr optional)"
+command -v playwright >/dev/null && pass "playwright" || skip "playwright not installed (installed on demand, asks first)"
+
+if [ ${#steps[@]} -gt 0 ]; then
+  printf '\nTo fix, one step at a time:\n'; i=1
+  for s in "${steps[@]}"; do printf '  %d. %s\n' $i "$s"; i=$((i+1)); done
+fi
+[ $fails -eq 0 ] && { echo "preflight: OK"; exit 0; } || { echo "preflight: $fails FAIL"; exit 1; }

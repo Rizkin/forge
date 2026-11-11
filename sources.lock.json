@@ -1,0 +1,334 @@
+{
+ "generated": "2026-11-11",
+ "repos": {
+  "pstack": {
+   "url": "https://github.com/cursor/plugins",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3"
+  },
+  "matt": {
+   "url": "https://github.com/mattpocock/skills",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d"
+  },
+  "gstack": {
+   "url": "https://github.com/garrytan/gstack",
+   "commit": "f0cd9f8c4b453c1eadd714e4149174ee01179eae"
+  }
+ },
+ "entries": [
+  {
+   "forge_file": "SKILL.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "ee1848c973a112026f09ba12ea7a13c1654006e7bf170d1c34bf5d5816bc439b"
+  },
+  {
+   "forge_file": "reference/principles.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "ee1848c973a112026f09ba12ea7a13c1654006e7bf170d1c34bf5d5816bc439b"
+  },
+  {
+   "forge_file": "reference/principles.md",
+   "repo": "pstack",
+   "path": "pstack/skills/principle-prove-it-works/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "ec79a15025bac8d33d62011c54f3b612733fd2a024e623b531b3637aa75070e2"
+  },
+  {
+   "forge_file": "reference/principles.md",
+   "repo": "pstack",
+   "path": "pstack/skills/principle-fix-root-causes/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "8df3c8c3fe57eb0055a5c8efab8ab144557fdf301da70b1cdc77a3a3ef3f3052"
+  },
+  {
+   "forge_file": "reference/comments.md",
+   "repo": "pstack",
+   "path": "pstack/skills/no-comments/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "078ecfe224eafbb017f6476870612838bf6dbe38c0b697e12f0c887d0313f17e"
+  },
+  {
+   "forge_file": "reference/red-flags.md",
+   "repo": "pstack",
+   "path": "pstack/skills/architect/references/design-red-flags.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "d0e639e4cc588ec865f930d3a4111faad60987ae36925917e319d7ceca7c69ce"
+  },
+  {
+   "forge_file": "reference/red-flags.md",
+   "repo": "matt",
+   "path": "skills/engineering/codebase-design/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "2c20617f87ec8af6a434859f381b2f061a69b530444e74eb39e78bb016a6d1e2"
+  },
+  {
+   "forge_file": "reference/bugbot-rubric.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/references/bugbot-triage.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "b2d146c770d8d3593e1ef3d77b668039b8e1f78093ea1a86f1d45d7f99614309"
+  },
+  {
+   "forge_file": "reference/merge-safety.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/playbooks/shipping.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "bf56339bdf7e0223bcff5abf4e8599e3f5b547b3fcc3b4ce9475e6e7dda14a9f"
+  },
+  {
+   "forge_file": "reference/merge-safety.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/playbooks/babysit.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "d546a937ed800abe1d29aae8a689fb57212280fdde62fae1fc1dc7f2efd9d904"
+  },
+  {
+   "forge_file": "reference/pr-template.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/playbooks/opening-a-pr.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "b22b7ad7cd102b99d334f4399ae1dba78e0aaf4bee2d5241fda71753c7ce48f9"
+  },
+  {
+   "forge_file": "reference/pr-template.md",
+   "repo": "matt",
+   "path": "skills/engineering/pr/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "ab63f1cf78647389edcd386c9427c5dfca27ed2836930c24773ffee834c19bcd"
+  },
+  {
+   "forge_file": "reference/grilling.md",
+   "repo": "matt",
+   "path": "skills/productivity/grilling/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "a146842ed93ca43d833550fa9adf02e58cb63c83fea9d4b4522995b82242d4e2"
+  },
+  {
+   "forge_file": "reference/grilling.md",
+   "repo": "matt",
+   "path": "skills/engineering/domain-modeling/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "7b925d7b1e341a2eeae33ad68a8a8c0ab889a38ddd22a7598e4c240e5a7556a3"
+  },
+  {
+   "forge_file": "reference/grilling.md",
+   "repo": "matt",
+   "path": "skills/engineering/domain-modeling/ADR-FORMAT.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "944c92aa790e8fbdc9199640b170979abb8a34ba8d0fe18c2a01a63bce140ca0"
+  },
+  {
+   "forge_file": "reference/grilling.md",
+   "repo": "matt",
+   "path": "skills/engineering/domain-modeling/GLOSSARY-FORMAT.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "21dcc40cdec8e151a829b98ab1517c1867bc444e3665134a98c6983411996801"
+  },
+  {
+   "forge_file": "reference/tdd-rules.md",
+   "repo": "matt",
+   "path": "skills/engineering/tdd/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "5505d25bbaa8fc14a79e4d20163936958992a2995b7f1dd1d6197edc9ed722e0"
+  },
+  {
+   "forge_file": "reference/tdd-rules.md",
+   "repo": "matt",
+   "path": "skills/engineering/tdd/tests.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "859f9e592c188fda4fc7277dd180e4ce9c7a2e13f6efe1f6f29eccc9d28c106a"
+  },
+  {
+   "forge_file": "reference/tdd-rules.md",
+   "repo": "matt",
+   "path": "skills/engineering/tdd/mocking.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "3ceb807fdf4a47d6a93d4d9a891e5ba6d362a6247bd08adc451feebfc17361ef"
+  },
+  {
+   "forge_file": "stages/1-shape.md",
+   "repo": "gstack",
+   "path": "office-hours/SKILL.md",
+   "commit": "f0cd9f8c4b453c1eadd714e4149174ee01179eae",
+   "hash": "3567c8d98afa05e526f7dcf7157f4d52812a238aa9b821f8f7c9381311939b88"
+  },
+  {
+   "forge_file": "stages/1-shape.md",
+   "repo": "gstack",
+   "path": "office-hours/sections/phase-2a-startup-diagnostic.md",
+   "commit": "f0cd9f8c4b453c1eadd714e4149174ee01179eae",
+   "hash": "35ed1e419eca359e454b9f18dddcce0aeb553a0ee519a7e635f4f0b7d484a393"
+  },
+  {
+   "forge_file": "stages/1-shape.md",
+   "repo": "gstack",
+   "path": "plan-ceo-review/SKILL.md",
+   "commit": "f0cd9f8c4b453c1eadd714e4149174ee01179eae",
+   "hash": "46b7e0cfa8ede8204a416f40a482555e3325bba710594169307fbc25d709dd4f"
+  },
+  {
+   "forge_file": "stages/2-specify.md",
+   "repo": "matt",
+   "path": "skills/engineering/to-spec/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "43ad9cf318e5e7d3d1fa360253a37021796dc87a0c2e595ad262661a10f85088"
+  },
+  {
+   "forge_file": "stages/2-specify.md",
+   "repo": "matt",
+   "path": "skills/engineering/to-tickets/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "56ec23c5b2782785d4e65bff9e315b6d3aeb4ef977c174a219e99489fada1995"
+  },
+  {
+   "forge_file": "stages/2-specify.md",
+   "repo": "pstack",
+   "path": "pstack/skills/architect/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "31f8e97a52bfa5432edd61f68ade2a8632ef0bacbc2d2a6802d7a0e6821944ac"
+  },
+  {
+   "forge_file": "stages/3-derisk.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/playbooks/prototype.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "7aa1f52c691c3d46d5afc527b23f90977fce869ce33573c73c81a4c7f0cde962"
+  },
+  {
+   "forge_file": "stages/3-derisk.md",
+   "repo": "matt",
+   "path": "skills/engineering/prototype/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "714de632d116bb73f65cdb5a882db15b9369a6713b9a47c0fad827848f0bfbe3"
+  },
+  {
+   "forge_file": "stages/4-build.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/playbooks/feature.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "af8ce700b99953741cb547e34308fde0cf6b98ce67e1652c800d0deedf53aba1"
+  },
+  {
+   "forge_file": "stages/5-validate.md",
+   "repo": "pstack",
+   "path": "pstack/skills/interrogate/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "3f3c2e9b8cf6b180dba9f32a4aff85e5691b09805232468e37a0ba45437a9984"
+  },
+  {
+   "forge_file": "stages/5-validate.md",
+   "repo": "pstack",
+   "path": "pstack/skills/blast-radius/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "2e10745b97f5862323dcda3b29ca60d56b5c3c98e37020085d26b48efbe0a436"
+  },
+  {
+   "forge_file": "stages/5-validate.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/playbooks/shipping.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "bf56339bdf7e0223bcff5abf4e8599e3f5b547b3fcc3b4ce9475e6e7dda14a9f"
+  },
+  {
+   "forge_file": "stages/6-release.md",
+   "repo": "pstack",
+   "path": "pstack/skills/reflect/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "9648df23cabaae99b78ed59cd93b6f35ebbf02105d228e3d0b5c3a3b3419d753"
+  },
+  {
+   "forge_file": "playbooks/bugfix.md",
+   "repo": "matt",
+   "path": "skills/engineering/diagnosing-bugs/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "849198df88cdb65fd0d97236604c1fca7ff2f22d2f705f9724a800d0266b118d"
+  },
+  {
+   "forge_file": "playbooks/bugfix.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/playbooks/bug-fix.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "66e26542dad131cfd7df80ac0cdf81ed4d85e7b5e3f0eb65b933888760c4831f"
+  },
+  {
+   "forge_file": "playbooks/bugfix.md",
+   "repo": "pstack",
+   "path": "pstack/skills/tdd/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "eeb868e2dfebee528d730a67d7b17498fac4bb85dec2e38bc5c5176aca4d5d2f"
+  },
+  {
+   "forge_file": "playbooks/perf.md",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/playbooks/perf-issue.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "c12aa2f82de7651a11676a3d5fea168f539b7f0faaa3a501d279255dd2a469c8"
+  },
+  {
+   "forge_file": "playbooks/perf.md",
+   "repo": "pstack",
+   "path": "pstack/skills/benchmark-checklist/SKILL.md",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "ba109e96c8f6c1c391baccf19e5d11e14370df7b3f2605e1572cd565a6c0fca0"
+  },
+  {
+   "forge_file": "playbooks/health.md",
+   "repo": "matt",
+   "path": "skills/engineering/improve-codebase-architecture/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "35b03a3db61e0f5aa333ea59b54963e45a3d2ace6649b2ef4f9576603e2582a6"
+  },
+  {
+   "forge_file": "playbooks/health.md",
+   "repo": "matt",
+   "path": "skills/engineering/retro/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "33fbc28568e3146f20fd908b12998bc0ab30aa4f4c87288199a40793efa94696"
+  },
+  {
+   "forge_file": "playbooks/map.md",
+   "repo": "matt",
+   "path": "skills/engineering/wayfinder/SKILL.md",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "0c9fa96791aebf3b7d654cf35c6aadde97d81f57c17b07d13b27c14d9c46561f"
+  },
+  {
+   "forge_file": "bin/watch-pr/*",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/scripts/watch-pr",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "3b1470f00f42ad8972993de04ac608a65b1205ef004d476f5ff268985cc88bfc"
+  },
+  {
+   "forge_file": "bin/bootstrap.ts",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/scripts/bootstrap.ts",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "ccd2ed08fd9da9d0d942e5f2491cfc74bb92d8a08fa51755e0da1ac8de287361"
+  },
+  {
+   "forge_file": "bin/worktree-audit.sh",
+   "repo": "pstack",
+   "path": "pstack/skills/poteto-mode/scripts/worktree-audit.sh",
+   "commit": "5866df557357d005b3c0c9d3da0d9e739b4bdde3",
+   "hash": "06be04b38346ded24ce761d373726f98cd9b9737f20ec98214e88b5f08f521b8"
+  },
+  {
+   "forge_file": "bin/wizard-template.sh",
+   "repo": "matt",
+   "path": "skills/engineering/wizard/template.sh",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "6566f147299bc6f1d941e64591ed04385416d543e11f96f564c7228f5018d0ed"
+  },
+  {
+   "forge_file": "bin/hitl-loop.template.sh",
+   "repo": "matt",
+   "path": "skills/engineering/diagnosing-bugs/scripts/hitl-loop.template.sh",
+   "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+   "hash": "35103539fc36873eea36074769ad454f9379d6fc8b2dc0e26ce987fd3bfe5503"
+  }
+ ]
+}
