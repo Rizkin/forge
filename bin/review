@@ -74,8 +74,25 @@ def r_openai(prompt, cfg, env):
     return run_cli(["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-"], prompt, env, stdin=True)
 
 
+def r_openrouter(prompt, cfg, env):
+    key = env.get("OPENROUTER_API_KEY")
+    if not key:
+        raise RuntimeError("OPENROUTER_API_KEY not set")
+    body = json.dumps({"model": cfg.get("fallback_model", "moonshotai/kimi-k3"), "max_tokens": 4000,
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", body,
+                                 {"content-type": "application/json", "authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return json.load(r)["choices"][0]["message"]["content"]
+
+
 def r_kimi(prompt, cfg, env):
-    return run_cli(["kimi", "-p", prompt, "--output-format", "text"], prompt, env)
+    try:
+        return "[route: kimi cli]\n" + run_cli(["kimi", "-p", prompt, "--output-format", "text"], prompt, env)
+    except RuntimeError as e:
+        if not re.search(r"429|quota|usage limit", str(e), re.I):
+            raise
+        return "[route: openrouter fallback (kimi cli quota)]\n" + r_openrouter(prompt, cfg, env)
 
 
 def r_anthropic(prompt, cfg, env):
