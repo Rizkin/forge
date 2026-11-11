@@ -18,7 +18,7 @@ Run preflight first: `bin/preflight` (strict, fail closed). Config: `~/.config/f
 | Health, architecture, retro, "what should we fix" | Health | `playbooks/health.md` |
 | Huge, foggy effort | Wayfinder | `playbooks/map.md` |
 
-Ambiguous: pick the likeliest, state it and why, proceed (ask only at a HARD gate).
+Ambiguous: pick the likeliest, state it and why, proceed (ask only at a HARD gate). Two symptoms: take the first stated, flag the other as a follow-up pass. Too vague to route ("make it better"): default to Health (read-only), say so.
 
 `/forge next <project> <task-id>`: cold start on that Task note (Stage 4 → 5), nothing else loaded.
 

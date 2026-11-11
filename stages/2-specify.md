@@ -14,4 +14,4 @@ Goal: an approved spec and tickets. Ends at **G2 (HARD)**. Grilling, spec and ti
 
 Then create `Forge/<project>/_board.md` once (from `templates/board.md`) and `Forge/_dashboard.md` if missing. Writes go via Haiku subagents with the fence in the brief (`reference/vault.md`).
 
-Bug fixes and features that change no public contract skip G2 (see `playbooks/bugfix.md`). Public contract = function/API others call, DB schema, CLI flags, output/file format, config key.
+Only bug fixes may skip G2, and only when they change no public contract (see `playbooks/bugfix.md`); features always hit G2. Public contract = function/API others call, DB schema, CLI flags, output/file format, config key.
