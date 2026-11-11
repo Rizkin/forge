@@ -6,7 +6,7 @@ One Task per session. Start cold from the Task note (`reference/vault.md`).
 
 1. Read the Task note, its Story and Epic. Set `status: doing`, `stage: 4` (via Haiku writer).
 2. Check `blocked_by` are all done. If not, say so and stop.
-3. Branch from main: `forge/<task-id>-<slug>` in its own worktree (`bin/worktree`-style: `git worktree add ../<repo>-<task-id> -b <branch>`).
+3. Branch from main: `forge/<task-id>-<slug>` in its own worktree (`git worktree add ../<repo>-<task-id> -b <branch>`).
 4. Dispatch the builder by tier with `bin/build <task-id>` (`reference/tiers.md`). The main session orchestrates; it does not build Tier 1-3 tasks itself unless the user says so.
 
 ## Builder brief (include verbatim)

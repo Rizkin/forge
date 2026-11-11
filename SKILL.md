@@ -24,7 +24,7 @@ Ambiguous: pick the likeliest, state it and why, proceed (ask only at a HARD gat
 
 ## Stages
 
-1 Shape · 2 Specify & design · 3 De-risk · 4 Build in slices · 5 Integrate & validate · 6 Release/operate/learn. Files `stages/N-*.md`; read only the current one.
+1 Shape · 2 Specify & design · 3 De-risk · 4 Build in slices · 5 Integrate & validate · 6 Release/operate/learn. Read only the current stage file in `stages/`.
 
 ## Gates
 
