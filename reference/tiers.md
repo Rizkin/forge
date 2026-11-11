@@ -15,7 +15,7 @@ Routing is by provider, not alias. Definitions live in `~/.config/forge/config.t
 
 ## Reviewer pool
 
-Families: openai (`codex`), kimi (`kimi -p`), zai (direct API), anthropic (`claude -p`, login). Pool = all available minus the session's family minus the builder's family. Default N=3 (`n=1` etc. overrides). If fewer are available, run fewer and say so. Tier 2 or GLM-built Tier 3 → zai excluded → typically 2 reviewers (openai, kimi). Tier 1 on a Claude session → openai, kimi, zai.
+Families: openai (`codex`), kimi (`kimi -p`), zai (direct API), anthropic (`claude -p`, login). Pool = all available minus the session's family minus the builder's family. Default N=3 (`n=1` etc. overrides). If fewer are available, run fewer and say so. Tier 2 or GLM-built Tier 3 → zai excluded → typically 2 reviewers (openai, kimi). Kimi-built (opencode/kimi-k3) → kimi excluded → 2 reviewers (openai, zai); the review summary says so. `bin/build` prints `builder_family` for `--builder`. Tier 1 on a Claude session → openai, kimi, zai.
 
 ## Rules
 

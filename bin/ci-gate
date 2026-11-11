@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""forge CI gate. Fail closed: exit 0 only if every CI run and status for the head SHA is completed and successful.
+
+usage: ci-gate <owner/repo> <head-sha>
+Reads REST only (actions/runs?head_sha=, commits/<sha>/status). Any API error, missing run, or
+non-success conclusion exits non-zero. Tests inject the reader via FORGE_CI_GATE_FIXTURE.
+"""
+import json, os, subprocess, sys
+
+OK_CONCLUSIONS = {"success"}
+
+
+def api(path):
+    fx = os.environ.get("FORGE_CI_GATE_FIXTURE")
+    if fx:
+        data = json.load(open(fx))
+        if path not in data:
+            raise RuntimeError(f"fixture has no {path}")
+        if isinstance(data[path], str) and data[path].startswith("ERROR"):
+            raise RuntimeError(data[path])
+        return data[path]
+    r = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"gh api {path} exit {r.returncode}: {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+
+
+def gate(repo, sha):
+    runs = api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100")
+    wr = runs.get("workflow_runs")
+    if not isinstance(wr, list):
+        return False, "malformed runs response"
+    wr = [x for x in wr if x.get("head_sha") == sha]
+    if not wr:
+        return False, "no CI run found for head SHA"
+    for x in wr:
+        if x.get("status") != "completed":
+            return False, f"run {x.get('id')} not completed ({x.get('status')})"
+        if x.get("conclusion") not in OK_CONCLUSIONS:
+            return False, f"run {x.get('id')} conclusion {x.get('conclusion')}"
+    st = api(f"repos/{repo}/commits/{sha}/status")
+    if st.get("total_count", 0) and st.get("state") != "success":
+        return False, f"commit status {st.get('state')}"
+    return True, f"{len(wr)} run(s) completed and successful"
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("usage: ci-gate <owner/repo> <head-sha>")
+    try:
+        ok, msg = gate(*sys.argv[1:])
+    except Exception as e:  # any read error: refuse
+        ok, msg = False, f"CI read failed: {e}"
+    print(("PASS " if ok else "REFUSE ") + msg)
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

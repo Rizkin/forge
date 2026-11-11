@@ -6,7 +6,7 @@ usage: build --tier {1,2,3} --worktree DIR (--prompt TEXT | --prompt-file FILE)
 --dry prints the exact command, working directory and env variable NAMES (never values).
 Runs the builder non-interactively inside DIR. Secrets are passed by environment only.
 """
-import argparse, json, os, shlex, subprocess, sys, tomllib
+import re, argparse, json, os, shlex, subprocess, sys, tomllib
 
 CFG = os.path.expanduser("~/.config/forge/config.toml")
 SECRETS = os.path.expanduser("~/.config/forge/secrets.env")
@@ -14,8 +14,9 @@ STRIP = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANT
          "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ZAI_API_TOKEN"]
 ALLOWED = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git add:*)",
            "Bash(git commit:*)", "Bash(git log:*)", "Bash(ls:*)", "Bash(npm:*)", "Bash(pnpm:*)", "Bash(bun:*)",
-           "Bash(node:*)", "Bash(pytest:*)", "Bash(python3:*)", "Bash(make:*)"]
-DENIED = ["Read(**/.env)", "Read(**/.env.*)", "Edit(**/.env)", "Write(**/.env)", "Edit(**/.env.*)", "Write(**/.env.*)",
+           "Bash(node:*)", "Bash(pytest:*)", "Bash(python3:*)", "Bash(python:*)", "Bash(uv run:*)", "Bash(cargo test:*)",
+           "Bash(go test:*)", "Bash(npx jest:*)", "Bash(npx vitest:*)", "Bash(make:*)"]
+DENIED = ["Read(**/.env)", "Read(**/.env.*)", "Edit(**/.env)", "Edit(**/.env.*)",
           "Bash(git push:*)", "Bash(rm -rf:*)", "Bash(gh:*)"]
 
 
@@ -31,6 +32,41 @@ def load_env():
             k, v = line.split("=", 1)
             env.setdefault(k.strip(), v.strip().strip("'\""))
     return env
+
+
+INFRA = re.compile(r"insufficient balance|top up|unauthori[sz]ed|invalid api key|authentication|forbidden|\b401\b|\b403\b|\b429\b|quota|rate.?limit|usage limit|credit", re.I)
+
+
+def run_watched(cmd, wt, env, start_silence=30, overall=1800):
+    """Run a builder, relaying output. Kill and report within seconds on balance/auth/quota errors
+    or if it prints nothing at all. Returns (returncode, infra_reason or None)."""
+    import queue, threading, time
+    p = subprocess.Popen(cmd, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, bufsize=1)
+    q = queue.Queue()
+    threading.Thread(target=lambda: ([q.put(l) for l in p.stdout], q.put(None)), daemon=True).start()
+    t0, seen, tail = time.time(), False, []
+    while True:
+        try:
+            line = q.get(timeout=1)
+        except queue.Empty:
+            if p.poll() is None and not seen and time.time() - t0 > start_silence:
+                p.kill()
+                return 124, f"no output within {start_silence}s (hung)"
+            if time.time() - t0 > overall:
+                p.kill()
+                return 124, f"overall timeout {overall}s"
+            continue
+        if line is None:
+            break
+        seen = True
+        sys.stdout.write(line)
+        tail = (tail + [line])[-5:]
+        if INFRA.search(re.sub(r"\x1b\[[0-9;]*m", "", line)) and re.search(r"error", line, re.I):
+            p.kill()
+            return 1, re.sub(r"\x1b\[[0-9;]*m", "", line).strip()[:200]
+    p.wait()
+    return p.returncode, None
 
 
 def claude_cmd(prompt, model, turns):
@@ -55,7 +91,9 @@ def main():
     prompt = a.prompt if a.prompt is not None else open(a.prompt_file).read()
     cfg = tomllib.load(open(CFG, "rb"))
     base = load_env()
-    env = dict(base)
+    env = dict(os.environ)  # not secrets.env: each tier adds only the secret it needs
+    for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
+        env.pop(k, None)
     shown_env = []
 
     tool = a.tool
@@ -70,6 +108,8 @@ def main():
     if a.tier == 1:
         for k in STRIP:
             env.pop(k, None)
+        if base.get("CLAUDE_CODE_OAUTH_TOKEN"):
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = base["CLAUDE_CODE_OAUTH_TOKEN"]
         cmd = claude_cmd(prompt, a.model or cfg["roles"]["build"]["tier1"]["model"], a.max_turns)
         shown_env = [f"unset {', '.join(STRIP)}"]
     elif a.tier == 2:
@@ -115,6 +155,10 @@ def main():
     else:
         sys.exit("tier must be 1, 2 or 3")
 
+    fam = {"kimi": "kimi", "deepseek": "deepseek", "glm": "zai", "gpt": "openai", "claude": "anthropic"}
+    m = (a.model or (t3.get("opencode_model", "") if a.tier == 3 and tool == "opencode" else "") or "").lower()
+    print("builder_family:", next((v for k, v in fam.items() if k in m), "zai" if a.tier == 2 else "anthropic" if a.tier == 1 else "unknown"),
+          "(pass as bin/review --builder; the pool excludes it)", file=sys.stderr)
     wt = os.path.realpath(os.path.abspath(a.worktree))
     forge_root = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     if not os.path.isdir(wt):
@@ -131,7 +175,19 @@ def main():
         print("env:", "; ".join(shown_env))
         print("cmd:", " ".join(shlex.quote(x) for x in printable))
         return
-    r = subprocess.run(cmd, cwd=wt, env=env)
+    if a.tier == 3 and tool == "opencode":
+        rc, why = run_watched(cmd, wt, env)
+        if why:
+            print(f"tier3 opencode infra failure: {why}", file=sys.stderr)
+            rest = t3["candidates"][t3["candidates"].index("opencode") + 1:]
+            nxt = next((c for c in rest if c == "glm" or t3["verified"].get(c)), None)
+            if nxt and not a.tool:
+                print(f"falling through to tier3 candidate: {nxt}", file=sys.stderr)
+                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--tier", "3", "--tool", nxt,
+                         "--worktree", wt, "--prompt", prompt, "--max-turns", str(a.max_turns)])
+            sys.exit(75)
+        sys.exit(rc)
+    r = subprocess.run(cmd, cwd=wt, env=env, stdin=subprocess.DEVNULL)
     sys.exit(r.returncode)
 
 

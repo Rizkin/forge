@@ -521,60 +521,56 @@ export class GhGitHubReader implements T.GitHubReader {
     });
   }
   async checksFastPath(context: T.PrContext): Promise<T.ChecksFastPath> {
-    const result = await run([
-      "gh",
-      "pr",
-      "checks",
-      String(context.number),
-      "--repo",
-      `${context.owner}/${context.repo}`,
-      "--json",
-      "name,state,description,link,workflow,bucket",
-    ]);
-    if ([0, 1, 8].includes(result.code) && result.stdout.trim()) {
-      try {
-        const value = parseJson(result.stdout, "gh pr checks");
-        if (Array.isArray(value))
-          return { kind: "checks", checks: value.map(parseFastCheck) };
-      } catch (error) {
-        if (!(error instanceof WatcherQueryError)) throw error;
-      }
+    const repo = `${context.owner}/${context.repo}`;
+    const pr = await run(["gh", "api", `repos/${repo}/pulls/${context.number}`, "--jq", ".head.sha"]);
+    const sha = pr.stdout.trim();
+    if (pr.code !== 0 || !sha)
+      return { kind: "unusable", exitCode: pr.code, stderr: pr.stderr };
+    const runs = await run(["gh", "api", "--paginate", `repos/${repo}/commits/${sha}/check-runs?per_page=100`, "--jq", ".check_runs[]"]);
+    const status = await run(["gh", "api", `repos/${repo}/commits/${sha}/status`]);
+    if (runs.code !== 0) return { kind: "unusable", exitCode: runs.code, stderr: runs.stderr };
+    if (status.code !== 0) return { kind: "unusable", exitCode: status.code, stderr: status.stderr };
+    const bucket = (state: string, conclusion: string | null): string => {
+      if (state !== "completed") return "pending";
+      if (conclusion === "success") return "pass";
+      if (conclusion === "neutral" || conclusion === "skipped") return "skipping";
+      return "fail";
+    };
+    const checks: unknown[] = [];
+    for (const line of runs.stdout.split("\n").filter((l) => l.trim())) {
+      const r = record(parseJson(line, "check-run"), "check-run");
+      const conclusion = typeof r.conclusion === "string" ? r.conclusion : null;
+      const st = typeof r.status === "string" ? r.status : "queued";
+      checks.push({
+        name: String(r.name ?? ""),
+        state: (conclusion ?? st).toUpperCase(),
+        description: "",
+        link: String(r.html_url ?? ""),
+        workflow: "",
+        bucket: bucket(st, conclusion),
+      });
     }
-    return { kind: "unusable", exitCode: result.code, stderr: result.stderr };
+    const combined = record(parseJson(status.stdout, "commit status"), "commit status");
+    for (const s of Array.isArray(combined.statuses) ? combined.statuses : []) {
+      const c = record(s, "status");
+      const state = String(c.state ?? "error");
+      checks.push({
+        name: String(c.context ?? ""),
+        state: state.toUpperCase(),
+        description: String(c.description ?? ""),
+        link: String(c.target_url ?? ""),
+        workflow: "",
+        bucket: state === "success" ? "pass" : state === "pending" ? "pending" : "fail",
+      });
+    }
+    return { kind: "checks", checks: checks.map(parseFastCheck) };
   }
+  // REST only: no GraphQL rollup. Empty means resolveChecks fails closed (ChecksUnavailable).
   async checkRollupPage(
-    context: T.PrContext,
-    after: string | null
+    _context: T.PrContext,
+    _after: string | null
   ): Promise<T.RollupPage> {
-    const argv = graphqlArgs(PR_CHECK_ROLLUP_QUERY, context);
-    if (after !== null) argv.push("-f", `after=${after}`);
-    const value = await runJson(argv);
-    const commits = list(
-      at(value, ["data", "repository", "pullRequest", "commits", "nodes"]),
-      "commits.nodes"
-    );
-    if (commits.length === 0) return { checks: [], endCursor: null };
-    const commit = record(
-      at(commits[commits.length - 1], ["commit"]),
-      "commit"
-    );
-    if (commit.statusCheckRollup === null)
-      return { checks: [], endCursor: null };
-    const contexts = record(
-      at(commit, ["statusCheckRollup", "contexts"]),
-      "contexts"
-    );
-    const checks = list(contexts.nodes, "contexts.nodes")
-      .map(mapRollupNode)
-      .filter((check): check is T.Check => check !== null);
-    const page = record(contexts.pageInfo, "contexts.pageInfo");
-    if (typeof page.hasNextPage !== "boolean")
-      missing("contexts.pageInfo.hasNextPage", page.hasNextPage);
-    const cursor = optionalString(
-      page.endCursor,
-      "contexts.pageInfo.endCursor"
-    );
-    return { checks, endCursor: page.hasNextPage && cursor ? cursor : null };
+    return { checks: [], endCursor: null };
   }
   async reviewThreadPage(
     context: T.PrContext,
