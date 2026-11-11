@@ -34,7 +34,7 @@ def load_env():
     return env
 
 
-INFRA = re.compile(r"insufficient balance|top up|unauthori[sz]ed|invalid api key|authentication|forbidden|\b401\b|\b403\b|\b429\b|quota|rate.?limit|usage limit|credit", re.I)
+INFRA = re.compile(r"insufficient balance|top up|unauthori[sz]ed|invalid api key|authentication|forbidden|\b401\b|\b403\b|\b429\b|quota|rate.?limit|usage limit|limit reached|use balance|credit|outside europe", re.I)
 
 
 def run_watched(cmd, wt, env, start_silence=30, overall=1800):
@@ -140,6 +140,8 @@ def main():
                 sys.exit("FAIL: opencode not found via 'bash -lc \"command -v opencode\"'; run bin/preflight")
             env["PATH"] = os.path.dirname(ocbin) + os.pathsep + env.get("PATH", "")
             model = a.model or t3.get("opencode_model")
+            if model and not model.startswith("opencode-go/"):
+                sys.exit(f"FAIL: opencode model {model!r} refused: Tier 3 uses opencode-go/ (subscription) slugs only; opencode/ (Zen) bills a pay-as-you-go balance")
             if not model:
                 sys.exit("FAIL: no opencode model set (roles.build.tier3.opencode_model); pass --model")
             cmd = [ocbin, "run", "-m", model, prompt]
