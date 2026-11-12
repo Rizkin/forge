@@ -174,6 +174,32 @@ class Summary(unittest.TestCase):
         self.assertTrue(t.endswith("body\n"))
 
 
+class CommitConfig(unittest.TestCase):
+    def test_never_bundles_uncommitted_user_edits(self):
+        from unittest import mock
+        d = tempfile.mkdtemp(prefix="forge-cfg-")
+        g = lambda *a: subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True)
+        g("init", "-q")
+        p = os.path.join(d, "config.toml")
+        with open(p, "w") as f:
+            f.write("a = 1\n")
+        g("add", "."); g("commit", "-qm", "seed")
+        with mock.patch.object(common, "CFG_DIR", d), mock.patch.object(common, "git_identity", return_value=("t", "t@t")):
+            with open(p, "w") as f:
+                f.write("a = 1\nmine = 2\n")  # user's uncommitted edit
+            before = open(p).read()
+            with open(p, "w") as f:
+                f.write(before + "forge = 3\n")
+            self.assertFalse(common.commit_config("forge edit", before=before))
+            self.assertEqual(g("rev-list", "--count", "HEAD").stdout.strip(), "1")
+            g("commit", "-qam", "user commits everything")
+            before = open(p).read()
+            with open(p, "w") as f:
+                f.write(before + "forge2 = 4\n")
+            self.assertTrue(common.commit_config("forge edit 2", before=before))
+            self.assertEqual(g("log", "-1", "--format=%s").stdout.strip(), "forge edit 2")
+
+
 class CliFailOpen(unittest.TestCase):
     def test_telemetry_exits_zero_with_broken_config(self):
         env = dict(os.environ, FORGE_CONFIG=os.path.join(TMP, "missing.toml"))

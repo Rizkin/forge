@@ -104,7 +104,7 @@ def refresh(force=False, timeout=10):
     import tomllib
     tomllib.loads(new)
     common.write_atomic(common.CFG, new)
-    common.commit_config("prices: refresh from OpenRouter")
+    common.commit_config("prices: refresh from OpenRouter", before=text)
     return f"refreshed {len(blocks)} mapped models from {len(by_id)} listed" + (f"; unlisted: {unlisted}" if unlisted else "")
 
 

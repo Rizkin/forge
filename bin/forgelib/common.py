@@ -209,10 +209,17 @@ def git_identity(repo):
     return "forge", "forge@localhost"
 
 
-def commit_config(message, paths=("config.toml",)):
-    """Commit the config repo (never secrets.env). Fail-open: returns False on any problem."""
+def commit_config(message, paths=("config.toml",), before=None):
+    """Commit the config repo (never secrets.env). Fail-open: returns False on any problem.
+    before = the file text the script started from. If that differs from HEAD, the user has uncommitted edits:
+    leave everything uncommitted rather than bundle their edits into forge's commit."""
     try:
         n, e = git_identity(CFG_DIR)
+        if before is not None:
+            rc, head, _ = sh(["git", "-C", CFG_DIR, "show", "HEAD:config.toml"])
+            if rc != 0 or head != before:
+                log_error("commit_config", f"config.toml had uncommitted edits; not committing: {message}")
+                return False
         sh(["git", "-C", CFG_DIR, "add", "--", *paths])
         rc, out, _ = sh(["git", "-C", CFG_DIR, "diff", "--cached", "--quiet"])
         if rc == 0:

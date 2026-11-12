@@ -514,13 +514,13 @@ def _resolve_bin(ctx, key, name):
         found = (out.strip().splitlines() or [""])[-1]
         if found and os.access(found, os.X_OK) and found != cur:
             try:
-                text = open(common.CFG).read()
+                before = text = open(common.CFG).read()
                 text = tomledit.set_key(text, "roles.build.tier3", key, found)
                 if key == "opencode_bin":
                     text = tomledit.set_key(text, "roles.build.tier3", "opencode_path_dir", os.path.dirname(found))
                 tomllib.loads(text)
                 common.write_atomic(common.CFG, text)
-                common.commit_config(f"checks: record {name} path")
+                common.commit_config(f"checks: record {name} path", before=before)
                 t3[key] = found
                 cur = found
             except Exception as ex:
@@ -734,12 +734,12 @@ def record_project(ctx, results):
     new = tomledit.set_table(text, f"projects.{tomledit._key(ctx.project)}", vals)
     tomllib.loads(new)
     common.write_atomic(common.CFG, new)
-    common.commit_config(f"checks: first-use checks passed for {ctx.project}")
+    common.commit_config(f"checks: first-use checks passed for {ctx.project}", before=text)
 
 
 def set_baseline(ctx, decision):
     last = common.read_json(last_path(ctx), {}).get("results", {}).get("tests-on-main", {})
-    text = open(common.CFG).read()
+    before = text = open(common.CFG).read()
     tbl = f"projects.{tomledit._key(ctx.project)}"
     if decision == "accept":
         fails = last.get("failures") or []
@@ -754,7 +754,7 @@ def set_baseline(ctx, decision):
         text = tomledit.set_key(text, tbl, "remote", ctx.slug)
     tomllib.loads(text)
     common.write_atomic(common.CFG, text)
-    common.commit_config(f"checks: {ctx.project} red-main decision: {decision}")
+    common.commit_config(f"checks: {ctx.project} red-main decision: {decision}", before=before)
     return last.get("failures") or []
 
 
