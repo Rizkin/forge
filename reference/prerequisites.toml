@@ -1,0 +1,336 @@
+# forge prerequisites: the single source of truth.
+# bin/checks runs these; `bin/checks --render-docs` generates Forge/_prerequisites.md and the README section.
+# level: required (blocks) | first-use (required on a project's first use) | optional (warns, forge routes around)
+# how:   exists | command | ping (live call, at most once per provider per 24h, cached in ~/.local/state/forge/pings.json)
+# quick: true = also checked on every run (quick mode); pings in quick mode use the cache.
+
+[[check]]
+id = "config"
+category = "machine"
+level = "required"
+for = "every forge script reads ~/.config/forge/config.toml"
+how = "command"
+run = "parse config.toml; [vault] and [roles] present"
+quick = true
+fix = ["Run /forge-setup; it recreates ~/.config/forge/config.toml from the documented defaults.",
+       "If you edited it by hand, run `python3 -c \"import tomllib;tomllib.load(open('$HOME/.config/forge/config.toml','rb'))\"` to see the parse error."]
+
+[[check]]
+id = "secrets-file"
+category = "machine"
+level = "required"
+for = "provider keys are passed to processes by env mapping, read from one file"
+how = "exists"
+run = "~/.config/forge/secrets.env exists, mode 600"
+quick = true
+fix = ["Create the file: `touch ~/.config/forge/secrets.env && chmod 600 ~/.config/forge/secrets.env`.",
+       "Add NAME=value lines in an editor (never in chat). forge only checks names."]
+
+[[check]]
+id = "core-bins"
+category = "machine"
+level = "required"
+for = "git, python3 and the Claude Code CLI run every stage"
+how = "exists"
+run = "command -v git python3 claude"
+quick = true
+fix = ["Install the missing tool (forge asks before installing anything).",
+       "Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`, then open a new shell."]
+
+[[check]]
+id = "forge-repo-clean"
+category = "machine"
+level = "required"
+for = "builders must never run inside the forge repo"
+how = "exists"
+run = "no stray opencode marker at ~/.claude/skills/forge/.git/opencode"
+quick = true
+fix = ["Delete ~/.claude/skills/forge/.git/opencode.",
+       "Check `git -C ~/.claude/skills/forge status` and the worktree path that was passed to bin/build."]
+
+[[check]]
+id = "tier1-route"
+category = "provider"
+level = "required"
+for = "Tier 1 builder, anthropic reviewer, Haiku lessons"
+how = "ping"
+ping = "claude-haiku"
+run = "claude -p 'Reply with exactly: OK' --output-format json --model haiku --tools '' (env: CLAUDE_CODE_OAUTH_TOKEN only; ANTHROPIC_* and ZAI_* stripped)"
+key_vars = ["CLAUDE_CODE_OAUTH_TOKEN"]
+quick = true
+fix = ["In a normal terminal run `claude setup-token` and copy the token it prints.",
+       "Put `CLAUDE_CODE_OAUTH_TOKEN=<token>` in ~/.config/forge/secrets.env with an editor (not in chat).",
+       "Re-check: `bin/checks --only tier1-route`."]
+
+[[check]]
+id = "gh-auth"
+category = "machine"
+level = "required"
+for = "PRs, CI reads and merges go through the gh CLI"
+how = "command"
+run = "gh auth status"
+quick = true
+fix = ["Run `! gh auth login` (GitHub.com, HTTPS, browser login).",
+       "Re-check: `bin/checks --only gh-auth`."]
+
+[[check]]
+id = "gh-push"
+category = "project"
+level = "required"
+for = "forge pushes Task branches and opens PRs"
+how = "command"
+run = "gh api repos/OWNER/REPO --jq .permissions.push (REST; fine-grained PATs fail on GraphQL)"
+quick = true
+fix = ["Make sure the gh account has write access to the repo (Settings > Collaborators).",
+       "If gh uses a fine-grained token, give it Contents: read/write and Pull requests: read/write on this repo.",
+       "Re-check: `bin/checks --only gh-push`."]
+
+[[check]]
+id = "ci-read"
+category = "project"
+level = "required"
+for = "the merge gate (bin/ci-gate) reads CI runs through REST"
+how = "command"
+run = "gh api repos/OWNER/REPO/actions/runs?per_page=1"
+quick = true
+fix = ["Give the gh token Actions: read on this repo.",
+       "Re-check: `bin/checks --only ci-read`."]
+
+[[check]]
+id = "vault-path"
+category = "vault"
+level = "required"
+for = "all tracking lives in <vault>/Forge"
+how = "exists"
+run = "<vault.path>/<vault.forge_dir> exists"
+quick = true
+fix = ["In Obsidian, create a top-level folder named Forge in the vault set in config.toml [vault].path.",
+       "Or fix [vault].path in ~/.config/forge/config.toml."]
+
+[[check]]
+id = "vault-writable"
+category = "vault"
+level = "required"
+for = "scripts and Haiku write notes there"
+how = "command"
+run = "create and delete Forge/.forge-write-probe"
+quick = true
+fix = ["Check Windows permissions on the Forge folder; close any sync tool that locks it.",
+       "Re-check: `bin/checks --only vault-writable`."]
+
+[[check]]
+id = "vault-fence"
+category = "vault"
+level = "required"
+for = "forge never touches the rest of the vault"
+how = "command"
+run = "forge_dir == Forge; realpath of Forge inside realpath of the vault; fence text in config"
+quick = true
+fix = ["Set [vault].forge_dir = \"Forge\" and keep the fence line in config.toml.",
+       "If Forge is a symlink pointing outside the vault, replace it with a real folder."]
+
+[[check]]
+id = "remote"
+category = "project"
+level = "first-use"
+for = "PRs and CI need a GitHub remote"
+how = "command"
+run = "git remote get-url origin is a github.com URL"
+quick = false
+fix = ["Create the repo on GitHub (`gh repo create OWNER/REPO --private --source . --push`, forge asks first).",
+       "Or add it: `git remote add origin https://github.com/OWNER/REPO.git`."]
+
+[[check]]
+id = "ci-workflow"
+category = "project"
+level = "first-use"
+for = "the merge gate refuses any merge without a completed, successful CI run for the PR head"
+how = "command"
+run = "gh api repos/OWNER/REPO/actions/workflows --jq .total_count > 0"
+quick = false
+fix = ["forge can add a minimal workflow (templates/ci-minimal.yml: checkout, set up, run the test command) as a normal small PR.",
+       "Say yes and forge opens that PR; merge it, then re-check: `bin/checks --only ci-workflow`."]
+
+[[check]]
+id = "no-tracked-secrets"
+category = "project"
+level = "first-use"
+for = "every review sends diffs to providers; tracked secrets would leak"
+how = "command"
+run = "git ls-files against the secret-file patterns, plus a scan of tracked text files with the bin/review secret patterns"
+quick = false
+fix = ["Untrack the file (keeps your local copy): `git rm --cached <file>`.",
+       "Add it to .gitignore and commit both through a small PR.",
+       "Rotate every key named in the detail at its provider, then update ~/.config/forge/secrets.env (or the project's own env file).",
+       "The old value stays in git history: rotation is the real fix. Rewriting history is a G3 action (forge asks).",
+       "Re-check: `bin/checks --only no-tracked-secrets`."]
+
+[[check]]
+id = "tests-on-main"
+category = "project"
+level = "first-use"
+for = "red-before-green needs a known starting point"
+how = "command"
+run = "the project's test_cmd in a temporary worktree of origin/main"
+quick = false
+fix = ["Choose once: fix main first (forge opens a bug-fix Task), or record the failing tests as the known baseline.",
+       "Baseline: `bin/checks --baseline accept`. New failures still fail; baseline tests may stay red.",
+       "Set the command if detection is wrong: [projects.<name>].test_cmd in config.toml."]
+
+[[check]]
+id = "reviewer-openai"
+category = "provider"
+level = "optional"
+for = "reviewer family openai"
+how = "ping"
+ping = "codex"
+run = "codex exec --json 'Reply with exactly: OK'"
+quick = true
+fix = ["Install: `npm i -g @openai/codex` (forge asks first).", "Log in: `! codex login` (ChatGPT plan) or set OPENAI_API_KEY in secrets.env."]
+
+[[check]]
+id = "reviewer-kimi"
+category = "provider"
+level = "optional"
+for = "reviewer family kimi (subscription)"
+how = "ping"
+ping = "kimi"
+run = "kimi -p 'Reply with exactly: OK' --output-format stream-json"
+quick = true
+fix = ["Log in: `! kimi login`.", "Quota exhausted: wait for the cycle reset; the OpenRouter fallback (pay-per-use) covers reviews meanwhile."]
+
+[[check]]
+id = "reviewer-kimi-fallback"
+category = "provider"
+level = "optional"
+for = "kimi reviews when the Kimi CLI hits its quota (OpenRouter, pay-per-use)"
+how = "ping"
+ping = "openrouter-kimi"
+run = "OpenRouter chat/completions moonshotai/kimi-k3, max_tokens 5"
+key_vars = ["OPENROUTER_API_KEY"]
+quick = true
+fix = ["Create a key at openrouter.ai/keys and add OPENROUTER_API_KEY to secrets.env.", "Add credit if the ping reports 402."]
+
+[[check]]
+id = "reviewer-zai"
+category = "provider"
+level = "optional"
+for = "reviewer family zai (direct API)"
+how = "ping"
+ping = "zai-http"
+run = "Z.ai /api/anthropic/v1/messages, reviewers.zai.model_id, max_tokens 5"
+key_vars = ["ZAI_API_TOKEN"]
+quick = true
+fix = ["Add ZAI_API_TOKEN (GLM Coding Plan key from z.ai) to secrets.env."]
+
+[[check]]
+id = "reviewer-anthropic"
+category = "provider"
+level = "optional"
+for = "reviewer family anthropic (excluded while the session is Claude)"
+how = "ping"
+ping = "claude-opus"
+run = "claude -p --model opus (Tier 1 env)"
+key_vars = ["CLAUDE_CODE_OAUTH_TOKEN"]
+quick = true
+fix = ["Same as tier1-route; if only Opus fails, check your plan includes Opus."]
+
+[[check]]
+id = "tier2-zai"
+category = "provider"
+level = "optional"
+for = "Tier 2 builder: Claude Code on Z.ai (GLM)"
+how = "ping"
+ping = "tier2-zai"
+run = "claude -p with CLAUDE_CONFIG_DIR=~/.claude-zai, ANTHROPIC_BASE_URL=api.z.ai, token from ZAI_API_TOKEN"
+key_vars = ["ZAI_API_TOKEN"]
+quick = true
+fix = ["Create ~/.claude-zai (`mkdir ~/.claude-zai`).", "Add ZAI_API_TOKEN to secrets.env."]
+
+[[check]]
+id = "tier3-opencode"
+category = "provider"
+level = "optional"
+for = "Tier 3 builder: opencode Go subscription"
+how = "ping"
+ping = "opencode"
+run = "opencode run --format json -m <roles.build.tier3.opencode_model> (full mode re-resolves the binary through a login shell)"
+key_vars = ["OPENCODE_API_TOKEN"]
+quick = true
+fix = ["Install: `npm install -g opencode-ai` (forge asks first).", "Add OPENCODE_API_TOKEN to secrets.env.",
+       "Go limit reached: Tier 3 falls through to Command Code or GLM automatically."]
+
+[[check]]
+id = "tier3-command-code"
+category = "provider"
+level = "optional"
+for = "Tier 3 builder: Command Code, only inside bubblewrap"
+how = "ping"
+ping = "command-code"
+run = "cmd -p --output-format json --max-turns 1 (temp dir, minimal env)"
+key_vars = ["CC_API_TOKEN"]
+quick = true
+fix = ["Install: `npm i -g command-code` (forge asks first).", "Add CC_API_TOKEN to secrets.env.", "Needs the bubblewrap check to pass."]
+
+[[check]]
+id = "bubblewrap"
+category = "machine"
+level = "optional"
+for = "Command Code runs --yolo only inside this sandbox"
+how = "command"
+run = "bwrap --ro-bind /usr /usr ... /usr/bin/true"
+quick = true
+fix = ["`! sudo apt install bubblewrap`.", "If it cannot run under WSL, Command Code stays disabled."]
+
+[[check]]
+id = "playwright"
+category = "machine"
+level = "optional"
+for = "UI verification screenshots"
+how = "exists"
+run = "command -v playwright"
+quick = true
+fix = ["Installed on demand when a UI Task needs it (forge asks first)."]
+
+[[check]]
+id = "bun"
+category = "machine"
+level = "optional"
+for = "bin/watch-pr"
+how = "exists"
+run = "command -v bun"
+quick = true
+fix = ["`curl -fsSL https://bun.sh/install | bash` (forge asks first)."]
+
+[[check]]
+id = "dataview"
+category = "vault"
+level = "optional"
+for = "board and dashboard queries render in Obsidian"
+how = "exists"
+run = ".obsidian/plugins/dataview exists (the only .obsidian read)"
+quick = true
+fix = ["Obsidian: Settings > Community plugins > Browse > Dataview > Install > Enable.",
+       "Dataview settings: enable JavaScript queries."]
+
+[[check]]
+id = "model-opus"
+category = "provider"
+level = "optional"
+for = "judgment role (grilling, spec, verifier)"
+how = "ping"
+ping = "claude-opus"
+run = "claude -p --model opus (shares the reviewer-anthropic ping)"
+quick = true
+fix = ["Check your Claude plan includes Opus; otherwise set [roles].judgment to an available model."]
+
+[[check]]
+id = "model-haiku"
+category = "provider"
+level = "optional"
+for = "notes and lessons role"
+how = "ping"
+ping = "claude-haiku"
+run = "claude -p --model haiku (shares the tier1-route ping)"
+quick = true
+fix = ["Set [roles].status_and_notes to an available model."]

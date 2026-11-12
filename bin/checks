@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""forge pre-run checks. Fail CLOSED: exit 1 when any required (or first-use) check fails; a crashed check is a failure.
+
+usage: checks [--mode auto|full|quick] [--repo DIR] [--project NAME] [--machine-only] [--only id,id] [--no-walkthrough]
+       checks --baseline accept|fix-first [--repo DIR]   # one-time decision when main is red
+       checks --render-docs | --check-docs               # Forge/_prerequisites.md + README section from the registry
+       checks --refresh-pings name,name                  # internal: background re-ping
+Results: Forge/<project>/_checks.md (or Forge/_checks.md). State: ~/.local/state/forge/checks/. Never prints secret values.
+"""
+import argparse, json, os, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import checks, common, prices, views
+
+ICON = {"pass": "✅", "fail": "⛔", "warn": "⚠ ", "skip": "➖"}
+
+
+def decide_mode(ctx, mode):
+    if mode != "auto":
+        return mode
+    if ctx.project:
+        known = ctx.project in (ctx.cfg.get("projects") or {})
+        note = os.path.exists(os.path.join(common.vault_forge(ctx.cfg), ctx.note_rel()))
+        return "quick" if known and note else "full"
+    return "quick" if ctx.cache else "full"
+
+
+def side_effects(ctx, cfg):
+    """Fail-open housekeeping: board/dashboard upgrades, price refresh."""
+    try:
+        views.refresh(cfg, ctx.project)
+    except Exception as ex:
+        common.log_error("checks views", ex)
+    try:
+        if prices.due(cfg):
+            log = open(os.path.join(common.state_dir(), "background.log"), "a")
+            subprocess.Popen([sys.executable, os.path.join(common.FORGE, "bin", "telemetry"), "prices", "--refresh"],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    except Exception as ex:
+        common.log_error("checks prices", ex)
+
+
+def print_table(results, reg_order):
+    w = max(len(i) for i in results)
+    for cid in [c for c in reg_order if c in results]:
+        r = results[cid]
+        print(f"{ICON[r['result']]} {cid:<{w}}  {r['level']:<9} {r['detail'][:110]}")
+
+
+def walkthrough(ctx, results, interactive):
+    reg = {c["id"]: c for c in checks.registry()}
+    unmet = [c for c in reg if c in results and results[c]["result"] == "fail" and results[c]["level"] in checks.BLOCKING]
+    if not unmet:
+        return results
+    if not interactive:
+        cid = unmet[0]
+        print(f"\nNEXT ({len(unmet)} blocking): {cid}: {results[cid]['detail']}")
+        for i, s in enumerate(reg[cid]["fix"], 1):
+            print(f"  {i}. {s}")
+        if results[cid].get("decision"):
+            print("  Decide once: `bin/checks --baseline fix-first` or `bin/checks --baseline accept` (records the failing tests).")
+        print(f"  then: bin/checks --only {cid}" + (f" --repo {ctx.repo}" if ctx.repo else ""))
+        return results
+    print(f"\n{len(unmet)} blocking item(s). One at a time: Enter = re-check, s = skip, q = quit.")
+    for cid in unmet:
+        while results[cid]["result"] == "fail":
+            print(f"\n⛔ {cid}: {results[cid]['detail']}")
+            for i, s in enumerate(reg[cid]["fix"], 1):
+                print(f"  {i}. {s}")
+            if results[cid].get("decision"):
+                ans = input("  main is red. [f]ix main first (a fix Task) / [a]ccept the failures as a baseline / [s]kip: ").strip().lower()
+                if ans in ("f", "a"):
+                    failures = checks.set_baseline(ctx, "fix-first" if ans == "f" else "accept")
+                    ctx.pcfg = (common.load_cfg().get("projects") or {}).get(ctx.project, {})
+                    print(f"  recorded: {'fix-first' if ans == 'f' else f'baseline of {len(failures)} failure(s)'}")
+                    if ans == "f":
+                        break
+                elif ans == "s":
+                    break
+            else:
+                ans = input("  done? [Enter] re-check / s skip / q quit: ").strip().lower()
+                if ans == "q":
+                    return results
+                if ans == "s":
+                    break
+            r, _ = checks.run(ctx, only={cid})
+            results.update(r)
+            print(f"  {ICON[r[cid]['result']]} {r[cid]['detail']}")
+    return results
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--mode", default="auto", choices=["auto", "full", "quick"])
+    ap.add_argument("--repo")
+    ap.add_argument("--project")
+    ap.add_argument("--machine-only", action="store_true")
+    ap.add_argument("--only")
+    ap.add_argument("--no-walkthrough", action="store_true")
+    ap.add_argument("--baseline", choices=["accept", "fix-first"])
+    ap.add_argument("--render-docs", action="store_true")
+    ap.add_argument("--check-docs", action="store_true")
+    ap.add_argument("--refresh-pings")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    cfg = common.load_cfg()
+
+    if a.refresh_pings:
+        checks.refresh_pings(cfg, a.refresh_pings.split(","))
+        return 0
+    if a.render_docs or a.check_docs:
+        ok = checks.render_docs(cfg, check_only=a.check_docs)
+        print("docs: up to date" if ok else "docs: README prerequisites section is stale; run bin/checks --render-docs")
+        return 0 if ok else 1
+
+    repo = None if a.machine_only else (a.repo or os.getcwd())
+    ctx = checks.Ctx(cfg, "quick", repo=repo, project=None if a.machine_only else a.project)
+    if ctx.project and common.inside(ctx.repo or "", common.FORGE):
+        ctx.project = ctx.project if a.project else None  # the forge repo itself is not a forge project
+    if a.baseline:
+        if not ctx.project:
+            print("checks: --baseline needs a project repo (--repo DIR)")
+            return 2
+        f = checks.set_baseline(ctx, a.baseline)
+        print(f"checks: {ctx.project}: recorded {a.baseline}" + (f" ({len(f)} known failure(s))" if a.baseline == "accept" else ""))
+        return 0
+
+    only = set(a.only.split(",")) if a.only else None
+    ctx.mode = "full" if only else decide_mode(ctx, a.mode)
+    results, secs = checks.run(ctx, only)
+    data = checks.save_last(ctx, results, secs, merge=bool(only))
+    st, blocking, warns = checks.status(data["results"])
+
+    if not a.json:
+        print(f"forge checks · {ctx.project or 'machine'} · {ctx.mode} · {secs}s")
+        print_table(results, [c["id"] for c in checks.registry()])
+    if not a.no_walkthrough and not a.json:
+        results = walkthrough(ctx, results, sys.stdin.isatty() and sys.stdout.isatty())
+        data = checks.save_last(ctx, results, secs, merge=True)
+        st, blocking, warns = checks.status(data["results"])
+
+    try:
+        checks.write_note(ctx, data)
+    except Exception as ex:
+        common.log_error("checks note", ex)
+        print(f"checks: could not write {ctx.note_rel()} ({common.redact(ex, 100)})", file=sys.stderr)
+    if ctx.project and ctx.mode == "full" and not blocking and not only:
+        try:
+            checks.record_project(ctx, data["results"])
+        except Exception as ex:
+            common.log_error("checks record_project", ex)
+    checks.spawn_background(ctx)
+    side_effects(ctx, cfg)
+
+    if a.json:
+        print(json.dumps({"status": st, "blocking": blocking, "warnings": warns, "mode": ctx.mode, "seconds": secs}))
+    else:
+        print(f"\nstatus: {st} · {len(blocking)} blocking · {len(warns)} warning(s) · Forge/{ctx.note_rel()}"
+              + (f" · re-pinging in background: {', '.join(sorted(ctx.background))}" if ctx.background else ""))
+    return 1 if blocking else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except SystemExit:
+        raise
+    except Exception as ex:  # fail closed
+        common.log_error("checks", ex)
+        print(f"checks: crashed, failing closed: {common.redact(ex, 160)}", file=sys.stderr)
+        sys.exit(1)
