@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""forge task telemetry. Fails OPEN: every subcommand exits 0 and never blocks work for more than a few seconds.
+
+usage: telemetry start  --project P --task T            # Task begins (records window + session)
+       telemetry phase  --phase PH [--project P --task T]  # phase change; re-renders the Task note
+       telemetry event  --phase PH --role R --outcome O [--reason TEXT]   # verdicts, triage (no tokens)
+       telemetry log    --phase PH --role R --model M --route RT [--in N --out N --cache-read N --cache-write N]
+                        [--chars-in N --chars-out N] [--outcome O] [--reason TEXT]
+       telemetry render [--project P --task T]
+       telemetry end    [--project P --task T] [--reviews DIR]   # final render; Haiku lessons in the background
+       telemetry prices [--refresh] [--force] [--slug SLUG]
+       telemetry views                                    # upgrade _board/_dashboard notes from templates
+       telemetry show   [--project P --task T]            # totals for the terminal (never for PR bodies)
+Ledger: ~/.local/state/forge/usage/<project>/<task>.jsonl. Errors: ~/.local/state/forge/errors.log.
+"""
+import argparse, json, os, subprocess, sys, threading
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, ledger, prices, render, views
+
+HERE = os.path.abspath(__file__)
+
+
+def within(seconds, fn, *a):
+    box = {}
+    th = threading.Thread(target=lambda: box.setdefault("r", fn(*a)), daemon=True)
+    th.start()
+    th.join(seconds)
+    if th.is_alive():
+        common.log_error(fn.__name__, f"skipped after {seconds}s (fail-open)")
+        return None
+    return box.get("r")
+
+
+def detach(*args):
+    log = open(os.path.join(common.state_dir(), "background.log"), "a")
+    subprocess.Popen([sys.executable, HERE, *args], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+
+def current_write(**kw):
+    p = os.path.join(common.state_dir(), "current.json")
+    cur = common.read_json(p, {})
+    cur.update({k: v for k, v in kw.items() if v is not None})
+    common.write_atomic(p, json.dumps(cur))
+
+
+def meta_update(project, task, **kw):
+    p = render.meta_path(project, task)
+    m = common.read_json(p, {"project": project, "task": task, "sessions": [], "phases": []})
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if sid and sid not in m["sessions"]:
+        m["sessions"].append(sid)
+    if kw.pop("phase", None):
+        m["phases"].append({"phase": kw.get("phase_name"), "ts": common.iso()})
+    kw.pop("phase_name", None)
+    m.update(kw)
+    common.write_atomic(p, json.dumps(m))
+    return m
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=True)
+    ap.add_argument("cmd")
+    for f in ("--project", "--task", "--phase", "--role", "--model", "--route", "--outcome", "--reason", "--reviews", "--slug"):
+        ap.add_argument(f)
+    for f in ("--in", "--out", "--cache-read", "--cache-write", "--chars-in", "--chars-out"):
+        ap.add_argument(f, type=int)
+    ap.add_argument("--refresh", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    a = ap.parse_args()
+    cfg = common.load_cfg()
+    budget = float(cfg.get("telemetry", {}).get("phase_timeout_s", 3))
+    project, task, phase = ledger.context(a.project, a.task, a.phase)
+
+    if a.cmd == "start":
+        current_write(project=project, task=task, phase=a.phase or "build")
+        m = common.read_json(render.meta_path(project, task), {})
+        meta_update(project, task, started=m.get("started") or common.iso(), phase=True, phase_name=a.phase or "build")
+        if prices.due(cfg):
+            detach("prices", "--refresh")
+        within(budget, render.render, project, task)
+        print(f"telemetry: {project}/{task} started")
+    elif a.cmd == "phase":
+        current_write(project=project, task=task, phase=phase)
+        meta_update(project, task, phase=True, phase_name=phase)
+        within(budget, render.render, project, task)
+        print(f"telemetry: {project}/{task} phase {phase}")
+    elif a.cmd == "event":
+        ledger.event(phase, a.role or "orchestrator", a.outcome or "pass", a.reason or "", project, task)
+    elif a.cmd == "log":
+        u = None
+        if a.__dict__.get("in") is not None or a.out is not None:
+            u = {"in": a.__dict__.get("in") or 0, "out": a.out or 0, "cache_read": a.cache_read or 0,
+                 "cache_write": a.cache_write or 0, "exact": True}
+        elif a.chars_in is not None or a.chars_out is not None:
+            u = ledger.estimate("x" * (a.chars_in or 0), "x" * (a.chars_out or 0))
+        ledger.log(phase, a.role or "orchestrator", a.route or "unknown", model=a.model, usage=u,
+                   outcome=a.outcome or "pass", reason=a.reason or "", project=project, task=task)
+    elif a.cmd == "render":
+        s = within(budget, render.render, project, task)
+        print(f"telemetry: rendered {project}/{task}: {s}" if s else "telemetry: render skipped (see errors.log)")
+    elif a.cmd == "end":
+        meta_update(project, task, ended=common.iso())
+        s = within(budget, render.render, project, task)
+        detach("_lessons", "--project", project, "--task", task, *(["--reviews", a.reviews] if a.reviews else []))
+        cur = common.read_json(os.path.join(common.state_dir(), "current.json"), {})
+        if cur.get("task") == task:
+            os.unlink(os.path.join(common.state_dir(), "current.json"))
+        if s:
+            print(f"telemetry: {project}/{task} ended · {s['tokens_total']:,} tokens · ${s['cost_usd']} API-equivalent"
+                  + (" · ⚠ over spend_warn_usd" if s["spend_warning"] else "") + " · lessons drafting in background")
+    elif a.cmd == "_lessons":
+        render.draft_lessons(project, task, a.reviews)
+    elif a.cmd == "prices":
+        if a.slug:
+            print(json.dumps(prices.lookup_slug(a.slug)))
+            return
+        if a.refresh or a.force:
+            try:
+                print("prices:", prices.refresh(force=a.force))
+            except Exception as ex:
+                print("prices: refresh failed:", common.redact(ex, 200))
+            cfg = common.load_cfg()
+        t = prices.table(cfg)
+        print(f"{'model':36} {'in':>8} {'out':>8} {'c.read':>8} {'c.write':>8}  source")
+        for k in sorted(t):
+            r = t[k]
+            print(f"{k:36} {r.get('input', '-'):>8} {r.get('output', '-'):>8} {r.get('cache_read', '-'):>8} {r.get('cache_write', '-'):>8}  {r.get('source')} {r.get('date', '')}")
+        for k in prices.unpriced(cfg):
+            print(f"⚑ {k}: mapped but not priced (add [prices.override])")
+    elif a.cmd == "views":
+        print("views:", views.refresh(cfg) or "up to date")
+    elif a.cmd == "show":
+        calls, events, _ = render.collect(cfg, project, task)
+        print(json.dumps(render.summary(cfg, calls, events)))
+    else:
+        ap.error(f"unknown command {a.cmd}")
+
+
+try:
+    main()
+except SystemExit as e:
+    if e.code not in (0, None) and len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+        raise
+    if isinstance(e.code, int) and e.code == 2:
+        raise
+except Exception as ex:
+    common.log_error("telemetry " + " ".join(sys.argv[1:2]), ex)
+    print(f"telemetry: error logged (fail-open): {common.redact(ex, 120)}", file=sys.stderr)
+sys.exit(0)

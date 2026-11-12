@@ -1,0 +1,194 @@
+"""Task-note telemetry: frontmatter fields + three folded callouts, written by script (never by a model)."""
+import glob, json, os, re
+from . import common, ledger, prices, transcript
+
+BEGIN = "<!-- forge:telemetry (written by bin/telemetry; edits here are overwritten) -->"
+END = "<!-- /forge:telemetry -->"
+FIELDS = ("tokens_total", "cost_usd", "attempts", "fix_rounds", "fallthroughs", "spend_warning")
+
+
+def meta_path(project, task):
+    return os.path.join(common.state_dir("usage", ledger.safe(project)), ledger.safe(task) + ".meta.json")
+
+
+def lessons_path(project, task):
+    return os.path.join(common.state_dir("usage", ledger.safe(project)), ledger.safe(task) + ".lessons.md")
+
+
+def note_path(cfg, project, task):
+    d = os.path.join(common.vault_forge(cfg), project)
+    hits = sorted(glob.glob(os.path.join(glob.escape(d), glob.escape(task) + "-*.md"))) + \
+        sorted(glob.glob(os.path.join(glob.escape(d), glob.escape(task) + ".md")))
+    return hits[0] if hits else None
+
+
+def collect(cfg, project, task, with_transcript=True):
+    lines = ledger.read(project, task)
+    calls = [dict(l) for l in lines if l.get("kind", "call") == "call"]
+    events = [l for l in lines if l.get("kind") == "event"]
+    for c in calls:
+        if c.get("cost_usd") is None:
+            v = prices.cost(c.get("model"), c, cfg)
+            c["cost_usd"] = None if v is None else round(v, 6)
+    meta = common.read_json(meta_path(project, task), {})
+    if with_transcript and meta.get("started"):
+        try:
+            for r in transcript.usage(meta.get("sessions", []), meta["started"], meta.get("ended")):
+                v = prices.cost(r["model"], r, cfg)
+                r["cost_usd"] = None if v is None else round(v, 6)
+                calls.append(r)
+        except Exception as ex:
+            common.log_error("render.transcript", ex)
+    return calls, events, meta
+
+
+def summary(cfg, calls, events):
+    builder = [c for c in calls if str(c.get("role", "")).startswith("builder")]
+    attempts = len({(c.get("phase"), c.get("attempt")) for c in builder})
+    fix_rounds = len({c.get("attempt") for c in builder if c.get("phase") == "fix" and c.get("outcome") != "fallthrough"})
+    fallthroughs = len({(c.get("phase"), c.get("attempt")) for c in calls if c.get("outcome") == "fallthrough"})
+    tokens = sum(c.get("in", 0) + c.get("out", 0) + c.get("cache_read", 0) + c.get("cache_write", 0) for c in calls)
+    cost = sum(c.get("cost_usd") or 0 for c in calls)
+    warn = cost > float(cfg.get("telemetry", {}).get("spend_warn_usd", 0.50))
+    return {"tokens_total": tokens, "cost_usd": round(cost, 2) if cost >= 0.01 else round(cost, 4),
+            "attempts": attempts, "fix_rounds": fix_rounds, "fallthroughs": fallthroughs, "spend_warning": warn}
+
+
+def _n(v, exact):
+    return ("" if exact else "~") + f"{int(v):,}"
+
+
+def _usd(v):
+    if v is None:
+        return "⚑ unpriced"
+    return f"{v:.2f}" if v >= 0.01 else f"{v:.4f}"
+
+
+def callouts(cfg, calls, events, s, lessons):
+    order = {p: i for i, p in enumerate(ledger.PHASES)}
+    groups = {}
+    for c in calls:
+        k = (c.get("phase", "?"), c.get("model", "?"), c.get("route", "?"))
+        g = groups.setdefault(k, {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "exact": True, "cost": 0.0, "priced": True})
+        for f in ("in", "out", "cache_read", "cache_write"):
+            g[f] += int(c.get(f) or 0)
+        g["exact"] &= bool(c.get("exact"))
+        if c.get("cost_usd") is None:
+            g["priced"] = False
+        else:
+            g["cost"] += c["cost_usd"]
+    allx = all(g["exact"] for g in groups.values())
+    t = {f: sum(g[f] for g in groups.values()) for f in ("in", "out", "cache_read", "cache_write")}
+    out = [f"> [!abstract]- Usage: {'' if allx else '~'}{s['tokens_total']:,} tokens · ${_usd(s['cost_usd'])} API-equivalent"
+           + (" · ⚠ over spend_warn_usd" if s["spend_warning"] else ""),
+           "> | phase | model | route | in | out | cache r/w | exact | $ |", "> |---|---|---|---|---|---|---|---|"]
+    for (ph, m, r), g in sorted(groups.items(), key=lambda kv: (order.get(kv[0][0], 99), kv[0][1])):
+        e = g["exact"]
+        out.append(f"> | {ph} | {m} | {r} | {_n(g['in'], e)} | {_n(g['out'], e)} | {_n(g['cache_read'], e)} / {_n(g['cache_write'], e)} | "
+                   f"{'✓' if e else '~'} | {_usd(g['cost'] if g['priced'] else None)} |")
+    out.append(f"> | **total** | | | **{_n(t['in'], allx)}** | **{_n(t['out'], allx)}** | **{_n(t['cache_read'], allx)} / {_n(t['cache_write'], allx)}** "
+               f"| {'✓' if allx else '~'} | **{_usd(s['cost_usd'])}** |")
+    unp = sorted({k[1] for k, g in groups.items() if not g["priced"]})
+    if unp:
+        out.append(f"> ⚑ unpriced: {', '.join(unp)} (add `[prices.override]` or `[prices.map]` in config.toml)")
+    out.append("> `~` = estimated (chars/4) or read from the session transcript; $ = API-equivalent at `[prices]`.")
+    out += ["", f"> [!warning]- Failures and iterations: {s['attempts']} attempts · {s['fix_rounds']} fix rounds · {s['fallthroughs']} fallthroughs"]
+    items = [(c["ts"], f"{c['phase']} #{c.get('attempt', 1)} {c.get('role')} ({c.get('model')}): {c['outcome']}"
+              + (f", {c['reason']}" if c.get("reason") else "")) for c in calls
+             if c.get("ts") and (c.get("outcome") != "pass" or str(c.get("role", "")).startswith("builder"))]
+    items += [(e["ts"], f"{e['phase']} {e.get('role')}: {e['outcome']}" + (f", {e['reason']}" if e.get("reason") else "")) for e in events]
+    seen, lines = set(), []
+    for _, text in sorted(items):
+        if text not in seen:
+            seen.add(text)
+            lines.append(f"> - {text}")
+    out += lines or ["> - none recorded"]
+    out += ["", "> [!note]- Lessons"]
+    out += [f"> {l}" for l in (lessons or "- (drafted at Task end)").strip().splitlines()]
+    return "\n".join(out)
+
+
+def set_frontmatter(text, values):
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        return text
+    fm = m.group(1).splitlines()
+    for k, v in values.items():
+        val = "true" if v is True else "false" if v is False else str(v)
+        for i, l in enumerate(fm):
+            if re.match(rf"^{re.escape(k)}\s*:", l):
+                fm[i] = f"{k}: {val}"
+                break
+        else:
+            fm.append(f"{k}: {val}")
+    return "---\n" + "\n".join(fm) + "\n---\n" + text[m.end():]
+
+
+def render(project, task, with_transcript=True):
+    """Update the Task note. Returns the summary dict. Fail-open: errors are logged, never raised."""
+    try:
+        cfg = common.load_cfg()
+        calls, events, meta = collect(cfg, project, task, with_transcript)
+        s = summary(cfg, calls, events)
+        lessons = open(lessons_path(project, task)).read() if os.path.exists(lessons_path(project, task)) else ""
+        block = callouts(cfg, calls, events, s, lessons)
+        note = note_path(cfg, project, task)
+        if not note:
+            common.log_error("render", f"no Task note for {project}/{task}")
+            return s
+        text = open(note).read()
+        text = set_frontmatter(text, s)
+        full = f"{BEGIN}\n{block}\n{END}"
+        if BEGIN in text and END in text:
+            text = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END), lambda _: full, text, count=1, flags=re.S)
+        else:
+            text = text.rstrip("\n") + "\n\n" + full + "\n"
+        common.vault_write(cfg, os.path.relpath(note, common.vault_forge(cfg)), text)
+        return s
+    except Exception as ex:
+        common.log_error(f"render {project}/{task}", ex)
+        return None
+
+
+LESSONS_PROMPT = """You write the Lessons section of a software Task note. From the events and review findings below,
+write 1 to 3 markdown bullets ("- ..."), each one short sentence, each a reusable lesson for future Tasks
+(spec wording, tier choice, provider reliability, test gaps). No preamble, no headings, bullets only.
+If nothing is worth learning, write exactly: - No new lessons.
+
+EVENTS:
+{events}
+
+REVIEW FINDINGS (may be empty):
+{reviews}
+"""
+
+
+def draft_lessons(project, task, reviews_dir=None, timeout=90):
+    """Haiku via `claude -p` (Tier 1 route). Tokens are logged. Fail-open."""
+    try:
+        cfg = common.load_cfg()
+        calls, events, _ = collect(cfg, project, task, with_transcript=False)
+        ev = [f"{c.get('phase')} {c.get('role')} {c.get('model')} -> {c.get('outcome')} {c.get('reason', '')}" for c in calls]
+        ev += [f"{e.get('phase')} {e.get('role')} -> {e.get('outcome')} {e.get('reason', '')}" for e in events]
+        rv = ""
+        if reviews_dir and os.path.isdir(reviews_dir):
+            for p in sorted(glob.glob(os.path.join(reviews_dir, "*.md"))):
+                rv += f"\n## {os.path.basename(p)}\n" + open(p, errors="replace").read()[:3000]
+        if any(r.search(rv) for r in common.SECRET_RE):
+            rv = "(withheld: secret scan matched)"
+        prompt = LESSONS_PROMPT.format(events="\n".join(ev)[:6000] or "(none)", reviews=rv[:9000] or "(none)")
+        model = cfg.get("roles", {}).get("status_and_notes", "haiku")
+        rc, out, err = common.sh(["claude", "-p", prompt, "--output-format", "json", "--model", "haiku", "--tools", ""],
+                                 timeout=timeout, env=common.tier1_env())
+        usage = ledger.parse("cli:claude", out)
+        text = ledger.text_of("cli:claude", out) if rc == 0 else ""
+        ledger.log("lessons", "lessons:haiku", "cli:claude", model=model, usage=usage, prompt=prompt, output=text,
+                   outcome="pass" if rc == 0 and text else "error", reason="" if rc == 0 else err, project=project, task=task)
+        bullets = [l.strip() for l in text.splitlines() if l.strip().startswith(("-", "*"))][:3]
+        if bullets:
+            common.write_atomic(lessons_path(project, task), "\n".join("- " + common.redact(b.lstrip("-* "), 300) for b in bullets) + "\n")
+        render(project, task)
+        return bullets
+    except Exception as ex:
+        common.log_error(f"lessons {project}/{task}", ex)
+        return []

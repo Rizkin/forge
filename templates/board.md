@@ -1,6 +1,7 @@
 ---
 type: board
 project: PROJECT
+template_version: 2
 ---
 # PROJECT board
 
@@ -44,9 +45,27 @@ const card = p => {
   if (p.status === "done") meta.push(p.pr ? `[PR](${p.pr})` : "");
   else if (p.status === "blocked") meta.push("⏳ " + (p.blocked_reason ?? ("waits on " + (p.blocked_by ?? []).join(", "))));
   else meta.push("stage " + (p.stage ?? "?"));
+  if (p.spend_warning) meta.push("⚠ $" + Number(p.cost_usd ?? 0).toFixed(2));
   return `${id}<br>${meta.filter(Boolean).join(" · ")}`;
 };
 const lists = cols.map(([_, s]) => t.where(p => p.status === s).map(card).values);
 const rows = Math.max(1, ...lists.map(l => l.length));
 dv.table(cols.map((c, i) => `${c[0]} (${lists[i].length})`), Array.from({length: rows}, (_, i) => lists.map(l => l[i] ?? "")));
+```
+
+## Spend
+API-equivalent $ from each Task's telemetry frontmatter (`cost_usd`, `tokens_total`). Soft warning only; work never pauses.
+```dataviewjs
+const P = "PROJECT";
+const t = dv.pages(`"Forge/${P}"`).where(p => p.type === "task");
+const usd = v => "$" + Number(v ?? 0).toFixed(2);
+const tok = v => Number(v ?? 0).toLocaleString();
+const sum = (xs, f) => xs.values.reduce((a, p) => a + Number(p[f] ?? 0), 0);
+dv.paragraph(`**Project total:** ${tok(sum(t, "tokens_total"))} tokens · ${usd(sum(t, "cost_usd"))} · ${t.where(p => p.spend_warning).length} Task(s) ⚠ over spend_warn_usd`);
+const key = p => String(p.epic ?? "(no epic)");
+const eps = [...new Set(t.map(key).values)].sort();
+dv.table(["Epic", "Tasks", "Tokens", "$"], eps.map(e => { const x = t.where(p => key(p) === e); return [e, x.length, tok(sum(x, "tokens_total")), usd(sum(x, "cost_usd"))]; }));
+dv.header(4, "5 most expensive Tasks");
+dv.table(["Task", "Status", "Tokens", "$"], t.where(p => p.cost_usd).sort(p => Number(p.cost_usd), "desc").limit(5)
+  .map(p => [p.file.link, p.status, tok(p.tokens_total), (p.spend_warning ? "⚠ " : "") + usd(p.cost_usd)]));
 ```
