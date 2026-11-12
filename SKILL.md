@@ -5,7 +5,9 @@ description: Use for any build work - new project idea, feature in an existing r
 
 # forge
 
-Run preflight first: `bin/preflight` (strict, fail closed). Config: `~/.config/forge/config.toml`. Secrets: never print, log or write them anywhere.
+Run checks first, from the project repo: `bin/checks` (auto: **full** on a project's first use, else **quick**, under 10 s; fail closed, exit 1 = stop and walk the user through `NEXT:`). Results: `Forge/<project>/_checks.md`. Config: `~/.config/forge/config.toml`. Secrets: never print, log or write them anywhere.
+
+Telemetry is written by scripts and fails open (never wait on it, never retry it): `bin/telemetry start --project P --task T` when a Task begins, `bin/telemetry phase --phase review|verify|fix` at each phase change, `bin/telemetry event --phase verify --role verifier --outcome pass|fail --reason "…"` for verdicts, `bin/telemetry end --reviews <dir>` at Task end. `bin/build` and `bin/review` log their own calls. Never copy telemetry into a repo or PR body.
 
 ## Route (pick one, say which, one line)
 

@@ -2,15 +2,18 @@
 
 Root: `/mnt/c/Users/rizwa/Documents/ObsidianVault/Forge/` (from config). **Fence:** read and write only inside it. Never list, read, search or modify anything else in the vault, including the nested Shadow_work vault. Never touch `.obsidian/`; the only allowed check is whether `.obsidian/plugins/dataview` exists. Forge does not commit vault changes (Obsidian Git does).
 
-Notes are written by Haiku subagents; every brief starts: "Write only under <vault>/Forge/. Touch nothing else. Never write secrets."
+Notes are written by Haiku subagents; every brief starts: "Write only under <vault>/Forge/. Touch nothing else. Never write secrets." Exceptions written by scripts: telemetry fields and callouts (`bin/telemetry`), `_checks.md` and `_prerequisites.md` (`bin/checks`), and `_board.md`/`_dashboard.md` upgrades from `templates/` (queries only).
 
 ## Layout
 ```
 Forge/_dashboard.md
+Forge/_checks.md                    # machine checks (bin/checks --machine-only), latest run only
+Forge/_prerequisites.md             # generated from reference/prerequisites.toml
 Forge/<project>/_board.md
+Forge/<project>/_checks.md          # project checks, latest run only
 Forge/<project>/Epic-<slug>.md      # type: epic, <=40 lines
 Forge/<project>/Story-<slug>.md     # type: story, <=15 lines
-Forge/<project>/T-NNN-<slug>.md     # type: task,  <=25 lines
+Forge/<project>/T-NNN-<slug>.md     # type: task, body ~25 lines (up to 100 is fine; telemetry callouts excluded)
 Forge/<project>/spikes/<slug>.md    # <=10 lines
 Forge/<project>/map.md, D-NNN-*.md  # wayfinder (type: decision)
 ```
@@ -28,9 +31,18 @@ pr: <url or empty>
 blocked_by: [T-001]
 blocked_reason: needs your G3 approval   # optional
 updated: YYYY-MM-DD
+# written by bin/telemetry, never by hand or a model:
+tokens_total: 0
+cost_usd: 0          # API-equivalent USD at OpenRouter list prices, not your bill
+attempts: 0          # builder runs (a fallthrough chain is one attempt)
+fix_rounds: 0
+fallthroughs: 0
+spend_warning: false # cost_usd > [telemetry].spend_warn_usd; board shows ⚠ $x. Never pauses work.
 ```
 A Task body must work as a cold start: parent Story and Epic, acceptance criteria, `blocked_by`, test seam, tier with reason.
 
+Telemetry: `bin/telemetry` keeps a block between `<!-- forge:telemetry … -->` markers at the end of the Task note with three folded callouts: `> [!abstract]- Usage` (tokens and $ per phase/model; `~` = estimated), `> [!warning]- Failures and iterations` (failed, errored and fallthrough calls; verifier verdicts), `> [!note]- Lessons` (≤3 bullets, drafted by Haiku at Task end; its tokens are logged). The raw ledger lives in `~/.local/state/forge/usage/`, never in a repo, the vault or a PR body. Roll-ups (per Epic, per project, top 5 Tasks) are Dataview queries on these fields.
+
 Board notes contain queries only; no copied data. Updating a Task's frontmatter updates every view. On merge: `status: done`, `pr:` set.
 
-Dataview must be installed by the user with "JavaScript queries" enabled; preflight only checks the folder exists.
+Dataview is optional (the notes are readable without it); boards need it with "JavaScript queries" enabled. `bin/checks` only checks the plugin folder exists and warns.

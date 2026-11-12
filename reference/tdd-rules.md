@@ -10,3 +10,4 @@ Features use this (Matt's model). Bug regressions use `playbooks/bugfix.md`.
 - **Tautological:** expected value recomputed the way the code computes it. Use an independent literal or worked example.
 - **Mock at system boundaries only** (external APIs, time/randomness, sometimes DB/filesystem); never your own modules. Inject dependencies; prefer SDK-style per-operation functions over one generic fetcher.
 - Refactoring is not part of the red-green loop; it happens at review.
+- **Red main:** if main was already red at first use and the user accepted a baseline (`bin/checks --baseline accept`), those named tests are known failures: don't fix them in an unrelated Task, and never add to them. Everything else must be green.
