@@ -114,6 +114,15 @@ class TestsOnMain(unittest.TestCase):
         open(os.path.join(d, "pyproject.toml"), "w").close()
         self.assertEqual(checks.detect_test_cmd(d), "python3 -m pytest -q -rf")
 
+    def test_root_test_file_and_ci_command_win(self):
+        d = tempfile.mkdtemp()
+        open(os.path.join(d, "test_calc.py"), "w").close()
+        self.assertEqual(checks.detect_test_cmd(d), "python3 -m pytest -q -rf")
+        os.makedirs(os.path.join(d, ".github", "workflows"))
+        with open(os.path.join(d, ".github", "workflows", "ci.yml"), "w") as f:
+            f.write("jobs:\n  t:\n    steps:\n      - run: pip install pytest\n      - run: pytest -q\n")
+        self.assertEqual(checks.detect_test_cmd(d), "python3 -m pytest -q")
+
 
 if __name__ == "__main__":
     unittest.main()

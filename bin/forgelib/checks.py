@@ -386,7 +386,21 @@ def c_no_tracked_secrets(ctx):
     return R("fail", "tracked: " + "; ".join(parts), "untrack, .gitignore, rotate " + (", ".join(keys) or "the exposed keys"), hits=hits)
 
 
+CI_TEST = re.compile(r"^\s*-?\s*run:\s*((?:python3? -m )?pytest\b[^\n#]*|npm (?:run )?test\b[^\n#]*|pnpm test\b[^\n#]*|"
+                     r"go test\b[^\n#]*|cargo test\b[^\n#]*|make test\b[^\n#]*)", re.M)
+
+
 def detect_test_cmd(repo):
+    """The project's test command: what CI runs (the merge gate's view), else a guess from the file layout."""
+    wf = os.path.join(repo, ".github", "workflows")
+    if os.path.isdir(wf):
+        for n in sorted(os.listdir(wf)):
+            if n.endswith((".yml", ".yaml")):
+                with open(os.path.join(wf, n), errors="replace") as fh:
+                    m = CI_TEST.search(fh.read())
+                if m and "TEST_CMD" not in m.group(1):
+                    cmd = m.group(1).strip()
+                    return "python3 -m " + cmd if cmd.startswith("pytest") else cmd
     j = lambda *p: os.path.exists(os.path.join(repo, *p))
     if j("package.json"):
         try:
@@ -396,7 +410,8 @@ def detect_test_cmd(repo):
                 return "npm test --silent"
         except Exception:
             pass
-    if j("pyproject.toml") or j("pytest.ini") or j("tests") or j("setup.py"):
+    pytests = any(re.match(r"(test_.*|.*_test)\.py$", f) for _, _, fs in _walk(repo, 2) for f in fs)
+    if j("pyproject.toml") or j("pytest.ini") or j("tests") or j("setup.py") or pytests:
         return "python3 -m pytest -q -rf"
     if j("Cargo.toml"):
         return "cargo test"
@@ -405,6 +420,15 @@ def detect_test_cmd(repo):
     if j("Makefile"):
         return "make test"
     return None
+
+
+def _walk(root, depth):
+    base = root.rstrip(os.sep).count(os.sep)
+    for d, dirs, fs in os.walk(root):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x != "node_modules"]
+        if d.count(os.sep) - base >= depth:
+            dirs[:] = []
+        yield d, dirs, fs
 
 
 def failing_ids(out):
