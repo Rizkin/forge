@@ -290,7 +290,7 @@ for = "UI verification screenshots"
 how = "exists"
 run = "command -v playwright"
 quick = true
-fix = ["Installed on demand when a UI Task needs it (forge asks first)."]
+fix = ["Nothing to do now: this is a warning, never a blocker.", "The first time a UI project's Task needs it, forge asks before installing (in that project: `npm i -D @playwright/test && npx playwright install chromium`; system libraries need `sudo npx playwright install-deps`, which you run). Declined: the verifier uses a scripted manual check recorded as human-verified."]
 
 [[check]]
 id = "bun"

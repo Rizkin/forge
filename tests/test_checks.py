@@ -100,6 +100,47 @@ class TrackedSecrets(unittest.TestCase):
         self.assertEqual(checks.tracked_secrets(self.repo), [])
 
 
+class KimiQuota(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="kimi-home-")
+        os.makedirs(os.path.join(self.home, "credentials"))
+        self.tok = "kimi-oauth-" + "T" * 40
+        self.env = mock.patch.dict(os.environ, {"KIMI_CODE_HOME": self.home})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def cred(self, expires_in):
+        import json, time
+        with open(os.path.join(self.home, "credentials", "kimi-code.json"), "w") as f:
+            json.dump({"access_token": self.tok, "expires_at": int(time.time()) + expires_in}, f)
+
+    def test_reset_of_the_exhausted_limit(self):
+        self.cred(600)
+        usages = {"usages": {"limit_5h": {"used_ratio": 0, "reset_time": "2026-11-12T11:05:33Z"},
+                             "limit_month_total": {"used_ratio": 1, "reset_time": "2026-11-15T00:00:00Z"}}}
+        with mock.patch.object(checks, "_http", return_value=(200, usages)) as h:
+            reset, why = checks.kimi_quota_reset()
+        self.assertEqual((reset, why), ("2026-11-15T00:00:00Z", None))
+        self.assertEqual(h.call_args[0][2], None)  # GET
+        d = checks.kimi_fallback_detail(reset, why)
+        self.assertEqual(d, "Kimi via OpenRouter (pay-per-use) until 2026-11-15 (00:00 UTC)")
+        self.assertNotIn(self.tok, d)
+
+    def test_expired_token_is_not_used(self):
+        self.cred(-10)
+        with mock.patch.object(checks, "_http") as h:
+            reset, why = checks.kimi_quota_reset()
+        h.assert_not_called()
+        self.assertIsNone(reset)
+        self.assertIn("reset date unavailable", checks.kimi_fallback_detail(reset, why))
+
+    def test_http_error_fails_open_without_the_token(self):
+        self.cred(600)
+        with mock.patch.object(checks, "_http", return_value=(401, {"error": "nope"})):
+            reset, why = checks.kimi_quota_reset()
+        self.assertEqual((reset, why), (None, "usage endpoint HTTP 401"))
+
+
 class TestsOnMain(unittest.TestCase):
     def test_failing_ids_pytest_go_cargo(self):
         out = "FAILED tests/test_a.py::test_x - assert\nERROR tests/test_b.py::test_y\n--- FAIL: TestZ (0.00s)\ntest m::t ... FAILED\n"

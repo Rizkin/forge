@@ -1,5 +1,5 @@
 """Pre-run checks. Safety checks fail CLOSED: an unknown or crashed required check counts as a failure."""
-import concurrent.futures as cf, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time, tomllib, urllib.error, urllib.request
+import concurrent.futures as cf, glob, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time, tomllib, urllib.error, urllib.request
 from . import common, ledger, prices, tomledit
 
 REGISTRY = os.path.join(common.FORGE, "reference", "prerequisites.toml")
@@ -66,7 +66,9 @@ def _cwd():
 
 
 def _http(url, headers, body, timeout=30):
-    req = urllib.request.Request(url, json.dumps(body).encode(), {"content-type": "application/json", **headers})
+    """POST JSON (GET when body is None). Never returns request headers, so tokens can't leak into details."""
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data, {"content-type": "application/json", **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return 200, json.load(r)
@@ -118,12 +120,44 @@ def ping_codex(ctx):
     return ok, "OK" if ok else _fail_detail(err + out[-300:]), model, ledger.parse("cli:codex", out), "cli:codex"
 
 
+KIMI_USAGE = "https://api.kimi.com/coding/v1/usages"  # the endpoint the Kimi CLI's own usage view calls
+
+
+def kimi_quota_reset(timeout=6):
+    """(reset ISO time, None) for the exhausted Kimi limit, or (None, why). Uses the Kimi CLI's OAuth access token
+    in memory only: never printed, logged, refreshed or written. Fail-open."""
+    try:
+        home = os.path.expanduser(os.environ.get("KIMI_CODE_HOME", "~/.kimi-code"))
+        files = sorted(glob.glob(os.path.join(home, "credentials", "*.json")))
+        if not files:
+            return None, "no Kimi login found"
+        with open(files[0]) as f:
+            cred = json.load(f)
+        if not cred.get("access_token") or (cred.get("expires_at") or 0) <= time.time() + 30:
+            return None, "Kimi login token expired; it refreshes on the next kimi run"
+        code, data = _http(KIMI_USAGE, {"authorization": "Bearer " + cred["access_token"], "accept": "application/json"}, None, timeout)
+        if code != 200:
+            return None, f"usage endpoint HTTP {code}"
+        out = [v.get("reset_time") for v in (data.get("usages") or {}).values()
+               if isinstance(v, dict) and (v.get("used_ratio") or 0) >= 1 and v.get("reset_time")]
+        return (max(out), None) if out else (None, "no exhausted limit reported")
+    except Exception as ex:
+        common.log_error("kimi_quota_reset", ex)
+        return None, "usage lookup failed"
+
+
+def kimi_fallback_detail(reset, why):
+    if reset:
+        return f"Kimi via OpenRouter (pay-per-use) until {reset[:10]} ({reset[11:16]} UTC)"
+    return f"Kimi via OpenRouter (pay-per-use) until the quota resets (reset date unavailable: {why})"
+
+
 def ping_kimi(ctx):
     rc, out, err = common.sh(["kimi", "-p", PING_PROMPT, "--output-format", "stream-json"], timeout=90, cwd=_cwd())
     ok = rc == 0 and "OK" in out
     det = "OK" if ok else _fail_detail(err + out[-300:])
     if not ok and QUOTA.search(err + out):
-        det = "quota: " + det
+        det = kimi_fallback_detail(*kimi_quota_reset()) + " · quota: " + det
     return ok, det, ctx.cfg["reviewers"]["kimi"].get("model"), [], "cli:kimi"
 
 
@@ -484,7 +518,8 @@ def c_reviewer_openai(ctx):
 def c_reviewer_kimi(ctx):
     r = via_ping(ctx, "kimi", pre=lambda: which("kimi"))
     if r["result"] == "fail" and "quota" in r["detail"]:
-        r["hint"] = "OpenRouter fallback active (pay-per-use) until the quota resets"
+        r["hint"] = ("Nothing blocks: reviews fall back to OpenRouter automatically. To avoid the spend, buy extra Kimi usage "
+                     "or set `[reviewers.kimi] available = false` until the reset.")
     return r
 
 
@@ -573,7 +608,7 @@ IMPL = {
     "reviewer-openai": c_reviewer_openai, "reviewer-kimi": c_reviewer_kimi, "reviewer-kimi-fallback": c_kimi_fallback,
     "reviewer-zai": c_reviewer_zai, "reviewer-anthropic": c_reviewer_anthropic, "tier2-zai": c_tier2,
     "tier3-opencode": c_opencode, "tier3-command-code": c_command_code, "bubblewrap": c_bubblewrap,
-    "playwright": c_bin("playwright", "installed on demand"), "bun": c_bin("bun", "needed by bin/watch-pr"),
+    "playwright": c_bin("playwright", "Warning only. The first time a UI project needs it, forge asks before installing; declined = scripted manual check"), "bun": c_bin("bun", "needed by bin/watch-pr"),
     "dataview": c_dataview,
     "model-opus": lambda ctx: via_ping(ctx, "claude-opus", ["CLAUDE_CODE_OAUTH_TOKEN"]),
     "model-haiku": lambda ctx: via_ping(ctx, "claude-haiku", ["CLAUDE_CODE_OAUTH_TOKEN"]),
