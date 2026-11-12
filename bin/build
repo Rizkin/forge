@@ -3,10 +3,13 @@
 
 usage: build --tier {1,2,3} --worktree DIR (--prompt TEXT | --prompt-file FILE)
              [--tool opencode|command-code|glm] [--model M] [--max-turns N] [--scope GLOBS] [--dry]
+             [--project P --task T --phase build|fix]   # telemetry ledger; default from bin/telemetry start
 --dry prints the exact command, working directory and env variable NAMES (never values).
 Runs the builder non-interactively inside DIR. Secrets are passed by environment only.
 """
 import re, argparse, json, os, shlex, shutil, subprocess, sys, tomllib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, ledger
 
 CFG = os.path.expanduser("~/.config/forge/config.toml")
 SECRETS = os.path.expanduser("~/.config/forge/secrets.env")
@@ -20,26 +23,50 @@ DENIED = ["Read(**/.env)", "Read(**/.env.*)", "Edit(**/.env)", "Edit(**/.env.*)"
           "Bash(git push:*)", "Bash(rm -rf:*)", "Bash(gh:*)"]
 
 
-def load_env():
-    env = dict(os.environ)
-    if os.path.exists(SECRETS):
-        for line in open(SECRETS):
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[7:]
-            k, v = line.split("=", 1)
-            env.setdefault(k.strip(), v.strip().strip("'\""))
-    return env
+load_env = common.load_env
 
 
 INFRA = re.compile(r"insufficient balance|top up|unauthori[sz]ed|invalid api key|authentication|forbidden|\b401\b|\b403\b|\b429\b|quota|rate.?limit|usage limit|limit reached|use balance|credit|outside europe", re.I)
 
 
-def run_watched(cmd, wt, env, start_silence=30, overall=1800):
+def relay_opencode(line):
+    """opencode --format json: show the model's text parts and tool names, keep the raw line for usage."""
+    try:
+        o = json.loads(line)
+    except Exception:
+        return line
+    part = o.get("part") or {}
+    if o.get("type") == "text":
+        return part.get("text", "") + "\n"
+    if o.get("type") == "tool_use":
+        return f"· {part.get('tool', 'tool')}\n"
+    if o.get("type") == "error":
+        return "error: " + json.dumps(o.get("error", o))[:300] + "\n"
+    return None
+
+
+def relay_claude(line):
+    """claude --output-format stream-json: show assistant text and tool names; the result line carries usage."""
+    try:
+        o = json.loads(line)
+    except Exception:
+        return line
+    if o.get("type") == "assistant":
+        out = []
+        for c in (o.get("message") or {}).get("content") or []:
+            if c.get("type") == "text" and c.get("text"):
+                out.append(c["text"])
+            elif c.get("type") == "tool_use":
+                out.append(f"· {c.get('name')}")
+        return "\n".join(out) + "\n" if out else None
+    if o.get("type") == "result" and o.get("is_error"):
+        return f"error: {str(o.get('result'))[:300]}\n"
+    return None
+
+
+def run_watched(cmd, wt, env, start_silence=30, overall=1800, relay=None, raw=None, infra_only=None):
     """Run a builder, relaying output. Kill and report within seconds on balance/auth/quota errors
-    or if it prints nothing at all. Returns (returncode, infra_reason or None)."""
+    or if it prints nothing at all. Returns (returncode, infra_reason or None). Raw lines go to `raw` (a list)."""
     import queue, threading, time
     p = subprocess.Popen(cmd, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, bufsize=1)
@@ -60,11 +87,19 @@ def run_watched(cmd, wt, env, start_silence=30, overall=1800):
         if line is None:
             break
         seen = True
-        sys.stdout.write(line)
+        if raw is not None:
+            raw.append(line)
+        shown = relay(line) if relay else line
+        if shown:
+            sys.stdout.write(shown)
+            sys.stdout.flush()
         tail = (tail + [line])[-5:]
-        if INFRA.search(re.sub(r"\x1b\[[0-9;]*m", "", line)) and re.search(r"error", line, re.I):
+        check = re.sub(r"\x1b\[[0-9;]*m", "", shown or "")
+        if infra_only and not check.startswith(infra_only):
+            continue
+        if INFRA.search(check) and re.search(r"error", check, re.I):
             p.kill()
-            return 1, re.sub(r"\x1b\[[0-9;]*m", "", line).strip()[:200]
+            return 1, common.redact(check.strip(), 200)
     p.wait()
     return p.returncode, None
 
@@ -132,7 +167,7 @@ def scope_check(wt, base_head, ref_before, scope):
 
 
 def claude_cmd(prompt, model, turns):
-    c = ["claude", "-p", prompt, "--output-format", "text", "--permission-mode", "acceptEdits", "--max-turns", str(turns)]
+    c = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--max-turns", str(turns)]
     if model:
         c += ["--model", model]
     c += ["--allowedTools", *ALLOWED, "--disallowedTools", *DENIED]
@@ -150,7 +185,16 @@ def main():
     ap.add_argument("--max-turns", type=int, default=40)
     ap.add_argument("--scope", help="comma-separated path globs the Task may change (required for command-code)")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--project")
+    ap.add_argument("--task")
+    ap.add_argument("--phase", default=None, choices=["build", "fix"])
+    ap.add_argument("--attempt", type=int, help=argparse.SUPPRESS)  # carried across a fallthrough chain
     a = ap.parse_args()
+    tproject, ttask, tphase = ledger.context(a.project, a.task, a.phase or "build")
+    tphase = tphase if tphase in ("build", "fix") else "build"
+    attempt = a.attempt or ledger.next_attempt(tphase, "builder", tproject, ttask)
+    tele = dict(project=tproject, task=ttask, attempt=attempt)
+    passthru = ["--project", tproject, "--task", ttask, "--phase", tphase, "--attempt", str(attempt)]
     prompt = a.prompt if a.prompt is not None else open(a.prompt_file).read()
     cfg = tomllib.load(open(CFG, "rb"))
     base = load_env()
@@ -174,6 +218,7 @@ def main():
         if base.get("CLAUDE_CODE_OAUTH_TOKEN"):
             env["CLAUDE_CODE_OAUTH_TOKEN"] = base["CLAUDE_CODE_OAUTH_TOKEN"]
         cmd = claude_cmd(prompt, a.model or cfg["roles"]["build"]["tier1"]["model"], a.max_turns)
+        tmodel, troute = a.model or cfg["roles"]["build"]["tier1"]["model"], "cli:claude"
         shown_env = [f"unset {', '.join(STRIP)}"]
     elif a.tier == 2:
         t2 = cfg["roles"]["build"]["tier2"]
@@ -190,6 +235,7 @@ def main():
             for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
                 env[k] = glm
         cmd = claude_cmd(prompt, None, a.max_turns)
+        tmodel, troute = glm or t2.get("served_model", "glm"), "cli:claude-on-zai"  # claude -p reports Claude names here
         shown_env = ["CLAUDE_CONFIG_DIR=" + t2["config_dir"], "ANTHROPIC_BASE_URL=" + t2["base_url"],
                      "ANTHROPIC_AUTH_TOKEN=<from ZAI_API_TOKEN>", "API_TIMEOUT_MS", "ANTHROPIC_API_KEY removed"]
     elif a.tier == 3:
@@ -207,7 +253,8 @@ def main():
                 sys.exit(f"FAIL: opencode model {model!r} refused: Tier 3 uses opencode-go/ (subscription) slugs only; opencode/ (Zen) bills a pay-as-you-go balance")
             if not model:
                 sys.exit("FAIL: no opencode model set (roles.build.tier3.opencode_model); pass --model")
-            cmd = [ocbin, "run", "-m", model, prompt]
+            cmd = [ocbin, "run", "--format", "json", "-m", model, prompt]
+            tmodel, troute = model, "cli:opencode"
             shown_env = ["OPENCODE_API_KEY=<from OPENCODE_API_TOKEN>"]
         elif tool == "command-code":
             if not a.scope:
@@ -217,7 +264,8 @@ def main():
             ccbin, ccnodebin, ccroot = cmd_install()
             model = a.model or t3.get("command_code_model") or "deepseek/deepseek-v4.1-flash"
             inner = [os.path.join(ccnodebin, "cmd"), "-p", prompt, "--yolo", "--max-turns", str(a.max_turns),
-                     "--no-session", "--skip-onboarding", "-m", model]
+                     "--no-session", "--skip-onboarding", "--output-format", "json", "-m", model]
+            tmodel, troute = model, "cli:cmd"
             sbx = {"PATH": ccnodebin + ":/usr/bin", "HOME": os.path.expanduser("~"), "TERM": env.get("TERM", "dumb"),
                    "COMMAND_CODE_API_KEY": base.get("CC_API_TOKEN", "")}
             cc_home, cc_root = sbx["HOME"], ccroot
@@ -243,6 +291,20 @@ def main():
     if wt == forge_root or wt.startswith(forge_root + os.sep):
         sys.exit("FAIL: worktree is inside the forge repo; refusing to run a builder there")
     env["PWD"] = wt
+    role = f"builder:tier{a.tier}" + (f":{tool}" if a.tier == 3 else "")
+
+    def record(outcome, reason, out_text):
+        """Ledger line for this builder run (fail-open; never in the repo or PR)."""
+        try:
+            usage = ledger.parse(troute, out_text)
+            if a.tier == 2:
+                usage = [{"in": sum(u["in"] for u in usage), "out": sum(u["out"] for u in usage),
+                          "cache_read": sum(u.get("cache_read", 0) for u in usage),
+                          "cache_write": sum(u.get("cache_write", 0) for u in usage), "exact": True}] if usage else []
+            ledger.log(tphase, role, troute, model=tmodel, usage=usage, prompt=prompt,
+                       output=ledger.text_of(troute, out_text), outcome=outcome, reason=reason, **tele)
+        except Exception as ex:
+            common.log_error("build.record", ex)
     u = json.loads(subprocess.run(["gh", "api", "user"], capture_output=True, text=True, check=True).stdout)
     name, mail = u.get("name") or u["login"], f"{u['id']}+{u['login']}@users.noreply.github.com"
     env.update(GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=mail, GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=mail)
@@ -257,17 +319,20 @@ def main():
             return
         base_head, ref_before = git(wt, "rev-parse", "HEAD").strip(), refs(wt)
         r = subprocess.run(full, cwd=wt, env=sbenv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1800)
-        sys.stdout.write(r.stdout)
+        sys.stdout.write(ledger.text_of("cli:cmd", r.stdout) + "\n")
         sys.stderr.write(r.stderr)
         bad, changed = scope_check(wt, base_head, ref_before, a.scope)
         print(f"sandbox check: changed={changed}", file=sys.stderr)
         if bad:
+            record("fail", "sandbox/scope check: " + "; ".join(bad), r.stdout)
             sys.exit("FAIL sandbox/scope check: " + "; ".join(bad))
-        text = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
+        text = re.sub(r"\x1b\[[0-9;]*m", "", ledger.text_of("cli:cmd", r.stdout) + r.stderr)
         if r.returncode and INFRA.search(text) and not a.tool:
+            record("fallthrough", "command-code infra: " + (INFRA.search(text).group(0)), r.stdout)
             print("tier3 command-code infra failure; falling through to glm", file=sys.stderr)
             os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--tier", "3", "--tool", "glm",
-                     "--worktree", wt, "--prompt", prompt, "--max-turns", str(a.max_turns)])
+                     "--worktree", wt, "--prompt", prompt, "--max-turns", str(a.max_turns), *passthru])
+        record("pass" if r.returncode == 0 else "fail", "" if r.returncode == 0 else f"exit {r.returncode}", r.stdout)
         sys.exit(r.returncode)
     if a.dry:
         printable = [("<PROMPT>" if x == prompt else x) for x in cmd]
@@ -275,20 +340,28 @@ def main():
         print("env:", "; ".join(shown_env))
         print("cmd:", " ".join(shlex.quote(x) for x in printable))
         return
+    raw = []
     if a.tier == 3 and tool == "opencode":
-        rc, why = run_watched(cmd, wt, env)
+        rc, why = run_watched(cmd, wt, env, relay=relay_opencode, raw=raw)
         if why:
             print(f"tier3 opencode infra failure: {why}", file=sys.stderr)
             rest = t3["candidates"][t3["candidates"].index("opencode") + 1:]
             nxt = next((c for c in rest if c == "glm" or t3["verified"].get(c)), None)
             if nxt and not a.tool:
+                record("fallthrough", f"opencode infra: {why}", "".join(raw))
                 print(f"falling through to tier3 candidate: {nxt}", file=sys.stderr)
+                scope = ["--scope", a.scope] if a.scope else []
                 os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--tier", "3", "--tool", nxt,
-                         "--worktree", wt, "--prompt", prompt, "--max-turns", str(a.max_turns)])
+                         "--worktree", wt, "--prompt", prompt, "--max-turns", str(a.max_turns), *scope, *passthru])
+            record("error", f"opencode infra: {why}", "".join(raw))
             sys.exit(75)
+        record("pass" if rc == 0 else "fail", "" if rc == 0 else f"exit {rc}", "".join(raw))
         sys.exit(rc)
-    r = subprocess.run(cmd, cwd=wt, env=env, stdin=subprocess.DEVNULL)
-    sys.exit(r.returncode)
+    rc, why = run_watched(cmd, wt, env, start_silence=120, relay=relay_claude, raw=raw, infra_only="error: ")
+    if why:
+        print(f"tier{a.tier} infra failure: {why}", file=sys.stderr)
+    record("pass" if rc == 0 and not why else "error" if why else "fail", why or ("" if rc == 0 else f"exit {rc}"), "".join(raw))
+    sys.exit(rc if not why else 75)
 
 
 main()

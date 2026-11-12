@@ -134,6 +134,18 @@ def _append(project, task, rec):
         f.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
 
+def next_attempt(phase, group, project=None, task=None):
+    """1 + the number of distinct attempts already logged for this phase and role group."""
+    try:
+        project, task, phase = context(project, task, phase)
+        prior = {l.get("attempt") for l in read(project, task)
+                 if l.get("kind", "call") == "call" and l.get("phase") == phase and (l.get("group") or l.get("role")) == group}
+        return len(prior) + 1
+    except Exception as ex:
+        common.log_error("ledger.next_attempt", ex)
+        return 1
+
+
 def log(phase, role, route, model=None, usage=None, prompt="", output="", outcome="pass", reason="",
         project=None, task=None, attempt=None):
     """Record one model call. Never raises; never blocks for long."""
@@ -146,9 +158,7 @@ def log(phase, role, route, model=None, usage=None, prompt="", output="", outcom
             rows = [estimate(prompt, output)]
         group = "builder" if role.startswith("builder") else role
         if attempt is None:
-            prior = {(l.get("attempt"), l.get("ts")) for l in read(project, task)
-                     if l.get("kind", "call") == "call" and l.get("phase") == ph and (l.get("group") or l.get("role")) == group}
-            attempt = len({a for a, _ in prior}) + 1
+            attempt = next_attempt(ph, group, project, task)
         ts = common.iso()
         for r in rows:
             m = prices.canonical(r.get("model") or model, cfg)
