@@ -163,10 +163,31 @@ REVIEW FINDINGS (may be empty):
 """
 
 
-def draft_lessons(project, task, reviews_dir=None, timeout=90):
-    """Haiku via `claude -p` (Tier 1 route). Tokens are logged. Fail-open."""
+def lessons_stale(cfg, project, task, run):
+    """Why the background lessons job must not write, or None. Paths are built without creating directories."""
+    base = os.path.join(os.path.expanduser(os.environ.get("FORGE_STATE_DIR", "~/.local/state/forge")), "usage", ledger.safe(project))
+    meta = common.read_json(os.path.join(base, ledger.safe(task) + ".meta.json"), None)
+    if not meta:
+        return "Task telemetry removed"
+    if not run or meta.get("lessons_run") != run:
+        return "run superseded (a newer start/end)"
+    if not os.path.exists(os.path.join(base, ledger.safe(task) + ".jsonl")):
+        return "ledger removed"
+    if not note_path(cfg, project, task):
+        return "Task note removed"
+    return None
+
+
+def draft_lessons(project, task, reviews_dir=None, timeout=90, run=None):
+    """Haiku via `claude -p` (Tier 1 route). Tokens are logged. Fail-open.
+    Writes nothing unless the Task still exists and `run` is still its current run: checked before the Haiku call
+    and again just before writing (the call takes long enough for a cleanup or a new run to happen)."""
     try:
         cfg = common.load_cfg()
+        why = lessons_stale(cfg, project, task, run)
+        if why:
+            common.log_error(f"lessons {project}/{task}", f"skipped: {why}")
+            return []
         calls, events, _ = collect(cfg, project, task, with_transcript=False)
         ev = [f"{c.get('phase')} {c.get('role')} {c.get('model')} -> {c.get('outcome')} {c.get('reason', '')}" for c in calls]
         ev += [f"{e.get('phase')} {e.get('role')} -> {e.get('outcome')} {e.get('reason', '')}" for e in events]
@@ -182,6 +203,11 @@ def draft_lessons(project, task, reviews_dir=None, timeout=90):
                                  timeout=timeout, env=common.tier1_env())
         usage = ledger.parse("cli:claude", out)
         text = ledger.text_of("cli:claude", out) if rc == 0 else ""
+        why = lessons_stale(cfg, project, task, run)
+        if why:
+            toks = sum((u.get("in") or 0) + (u.get("out") or 0) for u in usage)
+            common.log_error(f"lessons {project}/{task}", f"discarded after the call ({toks} tokens unlogged): {why}")
+            return []
         ledger.log("lessons", "lessons:haiku", "cli:claude", model=model, usage=usage, prompt=prompt, output=text,
                    outcome="pass" if rc == 0 and text else "error", reason="" if rc == 0 else err, project=project, task=task)
         bullets = [l.strip() for l in text.splitlines() if l.strip().startswith(("-", "*"))][:3]

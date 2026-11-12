@@ -13,7 +13,7 @@ usage: telemetry start  --project P --task T            # Task begins (records w
        telemetry show   [--project P --task T]            # totals for the terminal (never for PR bodies)
 Ledger: ~/.local/state/forge/usage/<project>/<task>.jsonl. Errors: ~/.local/state/forge/errors.log.
 """
-import argparse, json, os, subprocess, sys, threading
+import argparse, json, os, subprocess, sys, threading, uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from forgelib import common, ledger, prices, render, views
 
@@ -60,7 +60,7 @@ def meta_update(project, task, **kw):
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("cmd")
-    for f in ("--project", "--task", "--phase", "--role", "--model", "--route", "--outcome", "--reason", "--reviews", "--slug"):
+    for f in ("--run", "--project", "--task", "--phase", "--role", "--model", "--route", "--outcome", "--reason", "--reviews", "--slug"):
         ap.add_argument(f)
     for f in ("--in", "--out", "--cache-read", "--cache-write", "--chars-in", "--chars-out"):
         ap.add_argument(f, type=int)
@@ -74,7 +74,8 @@ def main():
     if a.cmd == "start":
         current_write(project=project, task=task, phase=a.phase or "build")
         m = common.read_json(render.meta_path(project, task), {})
-        meta_update(project, task, started=m.get("started") or common.iso(), phase=True, phase_name=a.phase or "build")
+        meta_update(project, task, started=m.get("started") or common.iso(), phase=True, phase_name=a.phase or "build",
+                    lessons_run=None)  # a new run invalidates any lessons job still in flight
         if prices.due(cfg):
             detach("prices", "--refresh")
         within(budget, render.render, project, task)
@@ -106,18 +107,18 @@ def main():
                 os.unlink(os.path.join(common.state_dir(), "current.json"))
         except Exception as ex:
             common.log_error("telemetry end current", ex)
-        for step in (lambda: meta_update(project, task, ended=common.iso()),
-                     lambda: detach("_lessons", "--project", project, "--task", task, *(["--reviews", a.reviews] if a.reviews else []))):
-            try:
-                step()
-            except Exception as ex:
-                common.log_error("telemetry end", ex)
+        try:  # the lessons job writes only while this run id is still the Task's current run
+            run = uuid.uuid4().hex
+            meta_update(project, task, ended=common.iso(), lessons_run=run)
+            detach("_lessons", "--project", project, "--task", task, "--run", run, *(["--reviews", a.reviews] if a.reviews else []))
+        except Exception as ex:
+            common.log_error("telemetry end", ex)
         s = within(budget, render.render, project, task)
         if s:
             print(f"telemetry: {project}/{task} ended · {s['tokens_total']:,} tokens · ${s['cost_usd']} API-equivalent"
                   + (" · ⚠ over spend_warn_usd" if s["spend_warning"] else "") + " · lessons drafting in background")
     elif a.cmd == "_lessons":
-        render.draft_lessons(project, task, a.reviews)
+        render.draft_lessons(project, task, a.reviews, run=a.run)
     elif a.cmd == "prices":
         if a.slug:
             print(json.dumps(prices.lookup_slug(a.slug)))

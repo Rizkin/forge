@@ -24,7 +24,9 @@ def load_cfg():
 def load_secrets():
     out = {}
     if os.path.exists(SECRETS):
-        for line in open(SECRETS):
+        with open(SECRETS) as f:
+            lines = f.read().splitlines()
+        for line in lines:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue

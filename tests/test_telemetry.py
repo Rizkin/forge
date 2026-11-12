@@ -174,6 +174,74 @@ class Summary(unittest.TestCase):
         self.assertTrue(t.endswith("body\n"))
 
 
+class LessonsJob(unittest.TestCase):
+    """The background lessons job must write nothing once the Task is gone or its run is no longer current."""
+    HAIKU = json.dumps({"type": "result", "result": "- a lesson\n- another",
+                        "modelUsage": {"claude-haiku-5-5": {"inputTokens": 3, "outputTokens": 9}}})
+
+    def setUp(self):
+        from unittest import mock
+        self.p, self.t, self.run = "lp", f"T-{self.id().split('.')[-1]}", "run-1"
+        self.vault = tempfile.mkdtemp(prefix="forge-vault-")
+        os.makedirs(os.path.join(self.vault, self.p))
+        self.note = os.path.join(self.vault, self.p, self.t + "-x.md")
+        with open(self.note, "w") as f:
+            f.write("---\ntype: task\n---\n")
+        ledger.event("verify", "verifier", "pass", "x", project=self.p, task=self.t)
+        common.write_atomic(render.meta_path(self.p, self.t), json.dumps({"lessons_run": self.run}))
+        self.calls = []
+        def sh(cmd, **kw):
+            self.calls.append(cmd)
+            if self.during:
+                self.during()
+            return 0, self.HAIKU, ""
+        self.during = None
+        self.render = mock.MagicMock()
+        for target in (mock.patch.object(common, "vault_forge", return_value=self.vault),
+                       mock.patch.object(common, "load_cfg", return_value=CFG),
+                       mock.patch.object(common, "sh", side_effect=sh),
+                       mock.patch.object(common, "tier1_env", return_value={}),  # never read the real secrets file
+                       mock.patch.object(render, "render", self.render)):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def files(self):
+        return sorted(os.listdir(os.path.dirname(ledger.path(self.p, self.t))))
+
+    def remove_task(self):
+        for f in self.files():
+            if f.startswith(self.t + "."):
+                os.unlink(os.path.join(os.path.dirname(ledger.path(self.p, self.t)), f))
+        os.unlink(self.note)
+
+    def test_current_run_writes_lessons_and_logs_tokens(self):
+        self.assertEqual(render.draft_lessons(self.p, self.t, run=self.run), ["- a lesson", "- another"])
+        self.assertTrue(os.path.exists(render.lessons_path(self.p, self.t)))
+        self.assertEqual([r["role"] for r in ledger.read(self.p, self.t) if r.get("kind") == "call"], ["lessons:haiku"])
+        self.render.assert_called_once()
+
+    def test_task_removed_during_the_call_recreates_nothing(self):
+        self.during = self.remove_task
+        self.assertEqual(render.draft_lessons(self.p, self.t, run=self.run), [])
+        self.assertEqual([f for f in self.files() if f.startswith(self.t + ".")], [])
+        self.assertFalse(os.path.exists(self.note))
+        self.render.assert_not_called()
+
+    def test_superseded_run_writes_nothing(self):
+        self.during = lambda: common.write_atomic(render.meta_path(self.p, self.t), json.dumps({"lessons_run": None}))
+        self.assertEqual(render.draft_lessons(self.p, self.t, run=self.run), [])
+        self.assertFalse(os.path.exists(render.lessons_path(self.p, self.t)))
+        self.assertEqual([r for r in ledger.read(self.p, self.t) if r.get("kind") == "call"], [])
+        self.render.assert_not_called()
+
+    def test_missing_note_or_run_skips_the_model_call(self):
+        self.assertEqual(render.draft_lessons(self.p, self.t, run=None), [])
+        os.unlink(self.note)
+        self.assertEqual(render.draft_lessons(self.p, self.t, run=self.run), [])
+        self.assertEqual(self.calls, [])
+        self.render.assert_not_called()
+
+
 class CommitConfig(unittest.TestCase):
     def test_never_bundles_uncommitted_user_edits(self):
         from unittest import mock
