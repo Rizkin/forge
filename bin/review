@@ -7,16 +7,10 @@ Collects the diff (git diff BASE...HEAD), refuses to send secrets, fans out to
 reviewer families other than the session's and the builder's, prints findings.
 Secret values are never printed or written.
 """
-import argparse, concurrent.futures as cf, json, os, re, subprocess, sys, tempfile, tomllib, urllib.request
-
-CFG = os.path.expanduser("~/.config/forge/config.toml")
-SECRETS = os.path.expanduser("~/.config/forge/secrets.env")
-SKIP_FILES = re.compile(r"(^|/)(\.env(\..*)?|secrets?\.(env|json|ya?ml|toml)|.*\.(pem|key)|id_rsa.*)$")
-SECRET_PATTERNS = [
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----", r"\bAKIA[0-9A-Z]{16}\b", r"\bgh[pousr]_[A-Za-z0-9]{30,}\b",
-    r"\bsk-[A-Za-z0-9_\-]{20,}\b", r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b",
-    r"(?i)\b(api[_-]?key|secret|token|passwd|password)\b\s*[:=]\s*['\"][^'\"\s]{16,}['\"]",
-]
+import argparse, concurrent.futures as cf, json, os, re, subprocess, sys, tempfile, time, tomllib, urllib.request
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, ledger
+from forgelib.common import CFG, SKIP_FILES, SECRET_RE, load_env
 
 PROMPT = """You are an adversarial code reviewer. Review the diff below for correctness bugs, security holes,
 broken edge cases, missing tests, and violations of near-zero comments (comments that restate code or explain
@@ -28,20 +22,6 @@ surprises). Report only findings you can justify from the diff. For each: file:l
 DIFF:
 {diff}
 """
-
-
-def load_env():
-    env = dict(os.environ)
-    if os.path.exists(SECRETS):
-        for line in open(SECRETS):
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[7:]
-            k, v = line.split("=", 1)
-            env.setdefault(k.strip(), v.strip().strip("'\""))
-    return env
 
 
 def get_diff(base):
@@ -56,62 +36,73 @@ def scan(diff):
     hits = []
     for i, line in enumerate(diff.splitlines(), 1):
         if line.startswith("+") and not line.startswith("+++"):
-            for p in SECRET_PATTERNS:
-                if re.search(p, line):
+            for p in SECRET_RE:
+                if p.search(line):
                     hits.append(i)
                     break
     return hits  # line numbers only, never content
 
 
 def run_cli(cmd, prompt, env, timeout=600, stdin=False):
-    r = subprocess.run(cmd, input=prompt if stdin else None, capture_output=True, text=True, env=env, timeout=timeout)
+    r = subprocess.run(cmd, input=prompt if stdin else None, capture_output=True, text=True, env=env, timeout=timeout,
+                       stdin=None if stdin else subprocess.DEVNULL)
     if r.returncode != 0:
-        raise RuntimeError(f"exit {r.returncode}: {r.stderr.strip()[:300]}")
+        raise RuntimeError(f"exit {r.returncode}: {common.redact(r.stderr.strip(), 300)}")
     return r.stdout.strip()
 
 
+# Each runner returns (text, usage rows, model, route). Usage goes to the vault-only ledger, never into review text.
+
 def r_openai(prompt, cfg, env):
-    return run_cli(["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-"], prompt, env, stdin=True)
+    out = run_cli(["codex", "exec", "--json", "--skip-git-repo-check", "-s", "read-only", "-"], prompt, env, stdin=True)
+    return ledger.text_of("cli:codex", out), ledger.parse("cli:codex", out), cfg.get("model"), "cli:codex"
 
 
 def r_openrouter(prompt, cfg, env):
     key = env.get("OPENROUTER_API_KEY")
     if not key:
         raise RuntimeError("OPENROUTER_API_KEY not set")
-    body = json.dumps({"model": cfg.get("fallback_model", "moonshotai/kimi-k3"), "max_tokens": 4000,
+    model = cfg.get("fallback_model", "moonshotai/kimi-k3")
+    body = json.dumps({"model": model, "max_tokens": 4000, "usage": {"include": True},
                        "messages": [{"role": "user", "content": prompt}]}).encode()
     req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", body,
                                  {"content-type": "application/json", "authorization": f"Bearer {key}"})
     with urllib.request.urlopen(req, timeout=300) as r:
-        return json.load(r)["choices"][0]["message"]["content"]
+        data = json.load(r)
+    return data["choices"][0]["message"]["content"], ledger.parse("http:openrouter", json.dumps(data)), model, "http:openrouter"
 
 
 def r_kimi(prompt, cfg, env):
     try:
-        return "[route: kimi cli]\n" + run_cli(["kimi", "-p", prompt, "--output-format", "text"], prompt, env)
+        out = run_cli(["kimi", "-p", prompt, "--output-format", "text"], prompt, env)
+        return "[route: kimi cli]\n" + out, [], cfg.get("model"), "cli:kimi"  # kimi CLI reports no usage: estimated
     except RuntimeError as e:
         if not re.search(r"429|quota|usage limit", str(e), re.I):
             raise
-        return "[route: openrouter fallback (kimi cli quota)]\n" + r_openrouter(prompt, cfg, env)
+        ledger.log("review", "reviewer:kimi", "cli:kimi", model=cfg.get("model"), usage=[{"in": 0, "out": 0, "exact": True}],
+                   outcome="fallthrough", reason="kimi cli quota; OpenRouter fallback")
+        text, usage, model, route = r_openrouter(prompt, cfg, env)
+        return "[route: openrouter fallback (kimi cli quota)]\n" + text, usage, model, route
 
 
 def r_anthropic(prompt, cfg, env):
-    e = {k: v for k, v in env.items() if k not in cfg.get("strip_env", [])}
-    return run_cli(["claude", "-p", prompt, "--model", "opus", "--tools", ""], prompt, e)
+    out = run_cli(["claude", "-p", prompt, "--model", "opus", "--tools", "", "--output-format", "json"], prompt,
+                  common.tier1_env(common.load_secrets()))
+    return ledger.text_of("cli:claude", out), ledger.parse("cli:claude", out), "opus", "cli:claude"
 
 
 def r_zai(prompt, cfg, env):
     key = env.get(cfg.get("key_var", "ZAI_API_TOKEN"))
     if not key:
         raise RuntimeError("ZAI_API_TOKEN not set")
-    model = env.get("ZAI_REVIEW_MODEL") or cfg.get("model_id") or "glm-4.6"
+    model = env.get("ZAI_REVIEW_MODEL") or cfg.get("model_id") or "glm-5.3-flash"
     body = json.dumps({"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]}).encode()
     req = urllib.request.Request("https://api.z.ai/api/anthropic/v1/messages", body, {
         "content-type": "application/json", "anthropic-version": "2023-06-01",
         "x-api-key": key, "authorization": f"Bearer {key}"})
     with urllib.request.urlopen(req, timeout=300) as r:
         data = json.load(r)
-    return "".join(b.get("text", "") for b in data.get("content", []))
+    return "".join(b.get("text", "") for b in data.get("content", [])), ledger.parse("http:anthropic", json.dumps(data)), model, "http:anthropic-zai"
 
 
 RUNNERS = {"openai": r_openai, "kimi": r_kimi, "anthropic": r_anthropic, "zai": r_zai}
@@ -139,9 +130,13 @@ def main():
     ap.add_argument("--out", default="")
     ap.add_argument("--list", action="store_true", help="show chosen pool and exit")
     ap.add_argument("--prompt-only", action="store_true", help="send a tiny 'reply OK' prompt instead of a diff")
+    ap.add_argument("--project", help="telemetry ledger (default: env FORGE_PROJECT / current Task)")
+    ap.add_argument("--task")
+    ap.add_argument("--phase", default="review", choices=["review", "verify", "checks"])
     a = ap.parse_args()
 
     cfg = tomllib.load(open(CFG, "rb"))
+    tele = dict(project=a.project, task=a.task)
     env = load_env()
     session = a.session or cfg.get("session", {}).get("detected_family", "anthropic")
     n = a.n or cfg.get("forge", {}).get("fan_out", 3)
@@ -174,10 +169,17 @@ def main():
     os.makedirs(out, exist_ok=True)
 
     def one(name):
+        t0 = time.time()
         try:
-            return name, "ok", RUNNERS[name](prompt, rcfg[name], env)
+            text, usage, model, route = RUNNERS[name](prompt, rcfg[name], env)
+            ledger.log(a.phase, f"reviewer:{name}", route, model=model, usage=usage, prompt=prompt, output=text,
+                       outcome="pass", reason=f"{round(time.time() - t0)}s", **tele)
+            return name, "ok", text
         except Exception as e:  # noqa
-            return name, "error", str(e)
+            err = common.redact(e, 300)
+            ledger.log(a.phase, f"reviewer:{name}", f"reviewer:{name}", model=rcfg[name].get("model"), usage=[{"in": 0, "out": 0, "exact": True}],
+                       outcome="error", reason=err, **tele)
+            return name, "error", err
 
     with cf.ThreadPoolExecutor(len(chosen)) as ex:
         results = list(ex.map(one, chosen))

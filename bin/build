@@ -200,7 +200,7 @@ def main():
                 ocbin = subprocess.run(["bash", "-lc", "command -v opencode"], capture_output=True, text=True).stdout.strip().splitlines()[-1:] or [""]
                 ocbin = ocbin[0]
             if not ocbin:
-                sys.exit("FAIL: opencode not found via 'bash -lc \"command -v opencode\"'; run bin/preflight")
+                sys.exit("FAIL: opencode not found via 'bash -lc \"command -v opencode\"'; run bin/checks --mode full")
             env["PATH"] = os.path.dirname(ocbin) + os.pathsep + env.get("PATH", "")
             model = a.model or t3.get("opencode_model")
             if model and not model.startswith("opencode-go/"):
