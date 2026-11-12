@@ -181,6 +181,20 @@ class CliFailOpen(unittest.TestCase):
             r = subprocess.run([sys.executable, os.path.join(BIN, "telemetry"), *args], capture_output=True, text=True, env=env, timeout=30)
             self.assertEqual(r.returncode, 0, (args, r.stderr))
 
+    def test_end_clears_current_task_even_when_ledger_is_read_only(self):
+        state = os.path.join(TMP, "ro-state")
+        env = dict(os.environ, FORGE_STATE_DIR=state)
+        tele = lambda *a: subprocess.run([sys.executable, os.path.join(BIN, "telemetry"), *a], capture_output=True, text=True, env=env, timeout=30)
+        tele("start", "--project", "ro", "--task", "T-1")
+        usage = os.path.join(state, "usage", "ro")
+        os.makedirs(usage, exist_ok=True)
+        os.chmod(usage, 0o500)
+        try:
+            self.assertEqual(tele("end", "--project", "ro", "--task", "T-1").returncode, 0)
+            self.assertFalse(os.path.exists(os.path.join(state, "current.json")))
+        finally:
+            os.chmod(usage, 0o700)
+
 
 if __name__ == "__main__":
     unittest.main()

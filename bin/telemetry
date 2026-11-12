@@ -99,12 +99,20 @@ def main():
         s = within(budget, render.render, project, task)
         print(f"telemetry: rendered {project}/{task}: {s}" if s else "telemetry: render skipped (see errors.log)")
     elif a.cmd == "end":
-        meta_update(project, task, ended=common.iso())
+        s = None
+        try:  # clear the current Task first, so a broken ledger can't leave later calls attributed to it
+            cur = common.read_json(os.path.join(common.state_dir(), "current.json"), {})
+            if cur.get("task") == task:
+                os.unlink(os.path.join(common.state_dir(), "current.json"))
+        except Exception as ex:
+            common.log_error("telemetry end current", ex)
+        for step in (lambda: meta_update(project, task, ended=common.iso()),
+                     lambda: detach("_lessons", "--project", project, "--task", task, *(["--reviews", a.reviews] if a.reviews else []))):
+            try:
+                step()
+            except Exception as ex:
+                common.log_error("telemetry end", ex)
         s = within(budget, render.render, project, task)
-        detach("_lessons", "--project", project, "--task", task, *(["--reviews", a.reviews] if a.reviews else []))
-        cur = common.read_json(os.path.join(common.state_dir(), "current.json"), {})
-        if cur.get("task") == task:
-            os.unlink(os.path.join(common.state_dir(), "current.json"))
         if s:
             print(f"telemetry: {project}/{task} ended · {s['tokens_total']:,} tokens · ${s['cost_usd']} API-equivalent"
                   + (" · ⚠ over spend_warn_usd" if s["spend_warning"] else "") + " · lessons drafting in background")
