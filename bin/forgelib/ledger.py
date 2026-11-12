@@ -25,11 +25,12 @@ def path(project, task):
 def read(project, task):
     out = []
     try:
-        for line in open(path(project, task)):
-            try:
-                out.append(json.loads(line))
-            except Exception:
-                continue
+        with open(path(project, task)) as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    continue
     except FileNotFoundError:
         pass
     return out

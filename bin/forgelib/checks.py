@@ -360,7 +360,8 @@ def tracked_secrets(repo):
         if not os.path.isfile(p) or os.path.getsize(p) > 1_000_000:
             continue
         try:
-            text = open(p, errors="strict").read()
+            with open(p, errors="strict") as fh:
+                text = fh.read()
         except Exception:
             continue
         if common.SKIP_FILES.search(f) and not common.EXAMPLE_FILES.search(f):
@@ -389,7 +390,9 @@ def detect_test_cmd(repo):
     j = lambda *p: os.path.exists(os.path.join(repo, *p))
     if j("package.json"):
         try:
-            if json.load(open(os.path.join(repo, "package.json"))).get("scripts", {}).get("test"):
+            with open(os.path.join(repo, "package.json")) as fh:
+                has_test = json.load(fh).get("scripts", {}).get("test")
+            if has_test:
                 return "npm test --silent"
         except Exception:
             pass

@@ -1,0 +1,186 @@
+import json, os, stat, subprocess, sys, tempfile, tomllib, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BIN = os.path.join(HERE, "..", "bin")
+TMP = tempfile.mkdtemp(prefix="forge-tele-test-")
+os.environ["FORGE_STATE_DIR"] = os.path.join(TMP, "state")
+for k in ("FORGE_PROJECT", "FORGE_TASK", "FORGE_PHASE", "CLAUDE_CODE_SESSION_ID"):
+    os.environ.pop(k, None)
+sys.path.insert(0, BIN)
+from forgelib import common, ledger, prices, render  # noqa: E402
+
+CFG = {
+    "telemetry": {"spend_warn_usd": 0.5},
+    "prices": {
+        "alias": {"sonnet": "claude-sonnet-5-5", "opencode-go/deepseek-v4.1-flash": "deepseek-v4.1-flash"},
+        "map": {"claude-sonnet-5-5": "anthropic/claude-sonnet-5.5", "glm-5.3": "z-ai/glm-5.3"},
+        "models": {"claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5},
+                   "glm-5.3": {"input": 1.0, "output": 2.0}},
+        "override": {"glm-5.3": {"input": 0.5, "output": 1.0, "cache_read": 0}},
+    },
+}
+
+
+def j(*objs):
+    return "\n".join(json.dumps(o) for o in objs)
+
+
+class Parse(unittest.TestCase):
+    def test_claude_model_usage(self):
+        out = j({"type": "system"}, {"type": "result", "modelUsage": {"claude-sonnet-5-5": {
+            "inputTokens": 10, "outputTokens": 20, "cacheReadInputTokens": 300, "cacheCreationInputTokens": 40, "costUSD": 0.01}}})
+        u = ledger.parse("cli:claude", out)
+        self.assertEqual([(x["in"], x["out"], x["cache_read"], x["cache_write"], x["model"], x["exact"]) for x in u],
+                         [(10, 20, 300, 40, "claude-sonnet-5-5", True)])
+
+    def test_codex_subtracts_cached_input(self):
+        out = j({"type": "thread.started"}, {"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 5}})
+        u = ledger.parse("cli:codex", out)[0]
+        self.assertEqual((u["in"], u["cache_read"], u["out"]), (200, 800, 5))
+
+    def test_opencode_sums_steps_and_reasoning(self):
+        step = lambda i, o, r: {"type": "step_finish", "part": {"tokens": {"input": i, "output": o, "reasoning": r, "cache": {"read": 7, "write": 0}}, "cost": 0.001}}
+        u = ledger.parse("cli:opencode", j({"type": "text", "part": {"text": "hi"}}, step(100, 10, 2), step(50, 5, 0)))[0]
+        self.assertEqual((u["in"], u["out"], u["cache_read"]), (150, 17, 14))
+        self.assertEqual(ledger.text_of("cli:opencode", j({"type": "text", "part": {"text": "hi"}})), "hi")
+
+    def test_cmd_result(self):
+        out = j({"type": "event", "event": {"type": "text_delta", "delta": "O"}},
+                {"type": "result", "usage": {"inputTokens": 9, "outputTokens": 1, "cacheReadTokens": 3, "cacheWriteTokens": 0}, "finalText": "OK"})
+        self.assertEqual(ledger.parse("cli:cmd", out)[0]["in"], 9)
+        self.assertEqual(ledger.text_of("cli:cmd", out), "OK")
+
+    def test_openrouter_cached_split(self):
+        out = json.dumps({"usage": {"prompt_tokens": 100, "completion_tokens": 4, "prompt_tokens_details": {"cached_tokens": 60}, "cost": 0.002}})
+        u = ledger.parse("http:openrouter", out)[0]
+        self.assertEqual((u["in"], u["cache_read"], u["out"], u["cost_reported"]), (40, 60, 4, 0.002))
+
+    def test_zai_http(self):
+        u = ledger.parse("http:anthropic-zai", json.dumps({"usage": {"input_tokens": 17, "output_tokens": 52}}))[0]
+        self.assertEqual((u["in"], u["out"]), (17, 52))
+
+    def test_unknown_route_reports_nothing(self):
+        self.assertEqual(ledger.parse("cli:kimi", "OK"), [])
+
+    def test_estimate_is_marked(self):
+        e = ledger.estimate("x" * 401, "y" * 8)
+        self.assertEqual((e["in"], e["out"], e["exact"]), (101, 2, False))
+
+
+class Prices(unittest.TestCase):
+    def test_canonical_strips_suffixes_and_aliases(self):
+        self.assertEqual(prices.canonical("sonnet", CFG), "claude-sonnet-5-5")
+        self.assertEqual(prices.canonical("Claude-Sonnet-5-5[1m]", CFG), "claude-sonnet-5-5")
+        self.assertEqual(prices.canonical("claude-sonnet-5-5-20261001", CFG), "claude-sonnet-5-5")
+        self.assertEqual(prices.canonical("opencode-go/deepseek-v4.1-flash", CFG), "deepseek-v4.1-flash")
+
+    def test_cost_per_million(self):
+        # 1M in at $2 + 1M out at $10 + 1M cache read at $0.10 + 1M cache write at $2.50
+        c = prices.cost("claude-sonnet-5-5", {"in": 1_000_000, "out": 1_000_000, "cache_read": 1_000_000, "cache_write": 1_000_000}, CFG)
+        self.assertAlmostEqual(c, 14.6)
+
+    def test_override_wins_and_zero_cache_rate_stays_zero(self):
+        c = prices.cost("glm-5.3", {"in": 1_000_000, "out": 1_000_000, "cache_read": 1_000_000}, CFG)
+        self.assertAlmostEqual(c, 1.5)
+
+    def test_unpriced_is_none(self):
+        self.assertIsNone(prices.cost("mystery-model", {"in": 5}, CFG))
+
+
+class Redact(unittest.TestCase):
+    def test_patterns_and_long_tokens(self):
+        s = common.redact("key sk-abcdefghijklmnopqrstuvwxyz123 and ghp_" + "a" * 36 + " and " + "Z" * 45)
+        self.assertNotIn("sk-abcdefghij", s)
+        self.assertNotIn("ghp_aaaa", s)
+        self.assertNotIn("Z" * 45, s)
+
+    def test_limit_and_ansi(self):
+        self.assertEqual(common.redact("\x1b[31mred\x1b[0m  text", 5), "red …")
+
+
+class Ledger(unittest.TestCase):
+    def setUp(self):
+        self.p, self.t = "proj", f"T-{self.id().split('.')[-1]}"
+
+    def rows(self):
+        return ledger.read(self.p, self.t)
+
+    def test_log_writes_mode_600_outside_repos(self):
+        ledger.log("build", "builder:tier1", "cli:claude", model="sonnet", usage={"in": 1, "out": 2, "exact": True},
+                   project=self.p, task=self.t)
+        path = ledger.path(self.p, self.t)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        r = self.rows()[0]
+        self.assertEqual((r["model"], r["phase"], r["attempt"], r["outcome"], r["group"]), ("claude-sonnet-5-5", "build", 1, "pass", "builder"))
+
+    def test_attempts_count_per_phase_and_group(self):
+        for _ in range(2):
+            ledger.log("build", "builder:tier3:opencode", "cli:opencode", usage={"in": 1, "out": 1, "exact": True}, project=self.p, task=self.t)
+        ledger.log("review", "reviewer:zai", "http:anthropic", usage={"in": 1, "out": 1, "exact": True}, project=self.p, task=self.t)
+        self.assertEqual([r["attempt"] for r in self.rows()], [1, 2, 1])
+
+    def test_reason_is_redacted(self):
+        ledger.log("build", "builder:tier1", "cli:claude", outcome="fail", reason="boom sk-" + "q" * 30, project=self.p, task=self.t)
+        self.assertNotIn("qqqq", self.rows()[0]["reason"])
+
+    def test_bad_outcome_becomes_error(self):
+        ledger.log("build", "builder:tier1", "cli:claude", outcome="weird", project=self.p, task=self.t)
+        self.assertEqual(self.rows()[0]["outcome"], "error")
+
+    def test_fail_open_when_state_unwritable(self):
+        old = os.environ["FORGE_STATE_DIR"]
+        blocker = os.path.join(TMP, "a-file")
+        open(blocker, "w").close()
+        os.environ["FORGE_STATE_DIR"] = os.path.join(blocker, "state")  # a path under a regular file cannot be created
+        try:
+            ledger.log("build", "builder:tier1", "cli:claude", project=self.p, task=self.t)  # must not raise
+            ledger.event("verify", "verifier", "fail", "x", project=self.p, task=self.t)
+        finally:
+            os.environ["FORGE_STATE_DIR"] = old
+
+    def test_refuses_git_worktree(self):
+        repo = tempfile.mkdtemp(prefix="forge-repo-")
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        old = os.environ["FORGE_STATE_DIR"]
+        os.environ["FORGE_STATE_DIR"] = os.path.join(repo, "state")
+        try:
+            ledger.log("build", "builder:tier1", "cli:claude", project=self.p, task=self.t)
+            self.assertFalse(os.path.exists(os.path.join(repo, "state", "usage")) and os.listdir(os.path.join(repo, "state", "usage", self.p)))
+        finally:
+            os.environ["FORGE_STATE_DIR"] = old
+
+
+class Summary(unittest.TestCase):
+    def test_totals_attempts_fallthroughs_and_warning(self):
+        calls = [
+            {"role": "builder:tier3:opencode", "phase": "build", "attempt": 1, "outcome": "fallthrough", "in": 10, "out": 0, "cost_usd": 0.0},
+            {"role": "builder:tier3:glm", "phase": "build", "attempt": 1, "outcome": "pass", "in": 100, "out": 50, "cost_usd": 0.30},
+            {"role": "builder:tier2", "phase": "fix", "attempt": 1, "outcome": "pass", "in": 100, "out": 50, "cost_usd": 0.25},
+            {"role": "reviewer:zai", "phase": "review", "attempt": 1, "outcome": "pass", "in": 5, "out": 5, "cost_usd": None},
+        ]
+        s = render.summary(CFG, calls, [])
+        self.assertEqual((s["tokens_total"], s["attempts"], s["fix_rounds"], s["fallthroughs"]), (320, 2, 1, 1))
+        self.assertEqual((s["cost_usd"], s["spend_warning"]), (0.55, True))
+
+    def test_tiny_cost_keeps_precision(self):
+        s = render.summary(CFG, [{"role": "x", "in": 1, "out": 1, "cost_usd": 0.00123}], [])
+        self.assertEqual((s["cost_usd"], s["spend_warning"]), (0.0012, False))
+
+    def test_frontmatter_set_and_replace(self):
+        t = render.set_frontmatter("---\ntype: task\ncost_usd: 1\n---\nbody\n", {"cost_usd": 0.5, "spend_warning": False})
+        self.assertIn("cost_usd: 0.5", t)
+        self.assertIn("spend_warning: false", t)
+        self.assertEqual(t.count("cost_usd"), 1)
+        self.assertTrue(t.endswith("body\n"))
+
+
+class CliFailOpen(unittest.TestCase):
+    def test_telemetry_exits_zero_with_broken_config(self):
+        env = dict(os.environ, FORGE_CONFIG=os.path.join(TMP, "missing.toml"))
+        for args in (["log", "--phase", "build", "--role", "builder:tier1", "--route", "cli:claude"], ["render"], ["end"]):
+            r = subprocess.run([sys.executable, os.path.join(BIN, "telemetry"), *args], capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(r.returncode, 0, (args, r.stderr))
+
+
+if __name__ == "__main__":
+    unittest.main()
