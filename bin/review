@@ -79,8 +79,10 @@ def r_kimi(prompt, cfg, env):
     except RuntimeError as e:
         if not re.search(r"429|quota|usage limit", str(e), re.I):
             raise
-        ledger.log("review", "reviewer:kimi", "cli:kimi", model=cfg.get("model"), usage=[{"in": 0, "out": 0, "exact": True}],
-                   outcome="fallthrough", reason="kimi cli quota; OpenRouter fallback")
+        t = cfg.get("_tele") or {}
+        ledger.log(t.get("phase", "review"), "reviewer:kimi", "cli:kimi", model=cfg.get("model"), usage=[{"in": 0, "out": 0, "exact": True}],
+                   outcome="fallthrough", reason="kimi cli quota; OpenRouter fallback",
+                   project=t.get("project"), task=t.get("task"), attempt=t.get("attempt"))
         text, usage, model, route = r_openrouter(prompt, cfg, env)
         return "[route: openrouter fallback (kimi cli quota)]\n" + text, usage, model, route
 
@@ -170,15 +172,18 @@ def main():
 
     def one(name):
         t0 = time.time()
+        # one attempt per reviewer run: a fallthrough chain (kimi cli -> OpenRouter) shares it
+        att = ledger.next_attempt(a.phase, f"reviewer:{name}", **tele)
+        tele_n = dict(tele, attempt=att)
         try:
-            text, usage, model, route = RUNNERS[name](prompt, rcfg[name], env)
+            text, usage, model, route = RUNNERS[name](prompt, dict(rcfg[name], _tele=dict(tele_n, phase=a.phase)), env)
             ledger.log(a.phase, f"reviewer:{name}", route, model=model, usage=usage, prompt=prompt, output=text,
-                       outcome="pass", reason=f"{round(time.time() - t0)}s", **tele)
+                       outcome="pass", reason=f"{round(time.time() - t0)}s", **tele_n)
             return name, "ok", text
         except Exception as e:  # noqa
             err = common.redact(e, 300)
             ledger.log(a.phase, f"reviewer:{name}", f"reviewer:{name}", model=rcfg[name].get("model"), usage=[{"in": 0, "out": 0, "exact": True}],
-                       outcome="error", reason=err, **tele)
+                       outcome="error", reason=err, **tele_n)
             return name, "error", err
 
     with cf.ThreadPoolExecutor(len(chosen)) as ex:

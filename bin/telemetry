@@ -130,6 +130,9 @@ def main():
     elif a.cmd == "views":
         print("views:", views.refresh(cfg) or "up to date")
     elif a.cmd == "show":
+        if not (project and task):
+            print("telemetry: no current Task (it ended?); pass --project P --task T")
+            return
         calls, events, _ = render.collect(cfg, project, task)
         print(json.dumps(render.summary(cfg, calls, events)))
     else:
