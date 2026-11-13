@@ -122,8 +122,8 @@ class KimiQuota(unittest.TestCase):
             reset, why = checks.kimi_quota_reset()
         self.assertEqual((reset, why), ("2026-11-15T00:00:00Z", None))
         self.assertEqual(h.call_args[0][2], None)  # GET
-        d = checks.kimi_fallback_detail(reset, why)
-        self.assertEqual(d, "Kimi via OpenRouter (pay-per-use) until 2026-11-15 (00:00 UTC)")
+        d = checks.kimi_quota_detail(reset, why)
+        self.assertEqual(d, "Kimi quota exhausted until 2026-11-15 (00:00 UTC)")
         self.assertNotIn(self.tok, d)
 
     def test_expired_token_is_not_used(self):
@@ -132,7 +132,7 @@ class KimiQuota(unittest.TestCase):
             reset, why = checks.kimi_quota_reset()
         h.assert_not_called()
         self.assertIsNone(reset)
-        self.assertIn("reset date unavailable", checks.kimi_fallback_detail(reset, why))
+        self.assertIn("reset date unavailable", checks.kimi_quota_detail(reset, why))
 
     def test_http_error_fails_open_without_the_token(self):
         self.cred(600)

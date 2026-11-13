@@ -197,19 +197,7 @@ how = "ping"
 ping = "kimi"
 run = "kimi -p 'Reply with exactly: OK' --output-format stream-json"
 quick = true
-fix = ["Log in: `! kimi login`.", "Quota exhausted: wait for the cycle reset; the OpenRouter fallback (pay-per-use) covers reviews meanwhile."]
-
-[[check]]
-id = "reviewer-kimi-fallback"
-category = "provider"
-level = "optional"
-for = "kimi reviews when the Kimi CLI hits its quota (OpenRouter, pay-per-use)"
-how = "ping"
-ping = "openrouter-kimi"
-run = "OpenRouter chat/completions moonshotai/kimi-k3, max_tokens 5"
-key_vars = ["OPENROUTER_API_KEY"]
-quick = true
-fix = ["Create a key at openrouter.ai/keys and add OPENROUTER_API_KEY to secrets.env.", "Add credit if the ping reports 402."]
+fix = ["Log in: `! kimi login`.", "Quota exhausted: wait for the cycle reset; set `[reviewers.kimi] available = false` until then."]
 
 [[check]]
 id = "reviewer-zai"

@@ -58,33 +58,9 @@ def r_openai(prompt, cfg, env):
     return ledger.text_of("cli:codex", out), ledger.parse("cli:codex", out), cfg.get("model"), "cli:codex"
 
 
-def r_openrouter(prompt, cfg, env):
-    key = env.get("OPENROUTER_API_KEY")
-    if not key:
-        raise RuntimeError("OPENROUTER_API_KEY not set")
-    model = cfg.get("fallback_model", "moonshotai/kimi-k3")
-    body = json.dumps({"model": model, "max_tokens": 4000, "usage": {"include": True},
-                       "messages": [{"role": "user", "content": prompt}]}).encode()
-    req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", body,
-                                 {"content-type": "application/json", "authorization": f"Bearer {key}"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        data = json.load(r)
-    return data["choices"][0]["message"]["content"], ledger.parse("http:openrouter", json.dumps(data)), model, "http:openrouter"
-
-
 def r_kimi(prompt, cfg, env):
-    try:
-        out = run_cli(["kimi", "-p", prompt, "--output-format", "text"], prompt, env)
-        return "[route: kimi cli]\n" + out, [], cfg.get("model"), "cli:kimi"  # kimi CLI reports no usage: estimated
-    except RuntimeError as e:
-        if not re.search(r"429|quota|usage limit", str(e), re.I):
-            raise
-        t = cfg.get("_tele") or {}
-        ledger.log(t.get("phase", "review"), "reviewer:kimi", "cli:kimi", model=cfg.get("model"), usage=[{"in": 0, "out": 0, "exact": True}],
-                   outcome="fallthrough", reason="kimi cli quota; OpenRouter fallback",
-                   project=t.get("project"), task=t.get("task"), attempt=t.get("attempt"))
-        text, usage, model, route = r_openrouter(prompt, cfg, env)
-        return "[route: openrouter fallback (kimi cli quota)]\n" + text, usage, model, route
+    out = run_cli(["kimi", "-p", prompt, "--output-format", "text"], prompt, env)
+    return "[route: kimi cli]\n" + out, [], cfg.get("model"), "cli:kimi"  # kimi CLI reports no usage: estimated
 
 
 def r_anthropic(prompt, cfg, env):
@@ -172,7 +148,6 @@ def main():
 
     def one(name):
         t0 = time.time()
-        # one attempt per reviewer run: a fallthrough chain (kimi cli -> OpenRouter) shares it
         att = ledger.next_attempt(a.phase, f"reviewer:{name}", **tele)
         tele_n = dict(tele, attempt=att)
         try:

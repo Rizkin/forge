@@ -146,10 +146,10 @@ def kimi_quota_reset(timeout=6):
         return None, "usage lookup failed"
 
 
-def kimi_fallback_detail(reset, why):
+def kimi_quota_detail(reset, why):
     if reset:
-        return f"Kimi via OpenRouter (pay-per-use) until {reset[:10]} ({reset[11:16]} UTC)"
-    return f"Kimi via OpenRouter (pay-per-use) until the quota resets (reset date unavailable: {why})"
+        return f"Kimi quota exhausted until {reset[:10]} ({reset[11:16]} UTC)"
+    return f"Kimi quota exhausted (reset date unavailable: {why})"
 
 
 def ping_kimi(ctx):
@@ -157,17 +157,8 @@ def ping_kimi(ctx):
     ok = rc == 0 and "OK" in out
     det = "OK" if ok else _fail_detail(err + out[-300:])
     if not ok and QUOTA.search(err + out):
-        det = kimi_fallback_detail(*kimi_quota_reset()) + " · quota: " + det
+        det = kimi_quota_detail(*kimi_quota_reset()) + " · quota: " + det
     return ok, det, ctx.cfg["reviewers"]["kimi"].get("model"), [], "cli:kimi"
-
-
-def ping_openrouter(ctx):
-    rc = ctx.cfg["reviewers"]["kimi"]
-    model = rc.get("fallback_model", "moonshotai/kimi-k3")
-    code, data = _http("https://openrouter.ai/api/v1/chat/completions", {"authorization": "Bearer " + ctx.secrets.get("OPENROUTER_API_KEY", "")},
-                       {"model": model, "max_tokens": 5, "usage": {"include": True}, "messages": [{"role": "user", "content": PING_PROMPT}]})
-    ok = code == 200 and bool(data.get("choices"))
-    return ok, "OK" if ok else f"HTTP {code}: {_fail_detail(str(data.get('error')))}", model, ledger.parse("http:openrouter", json.dumps(data)), "http:openrouter"
 
 
 def ping_zai(ctx):
@@ -205,7 +196,7 @@ def ping_cmd(ctx):
 
 
 PINGS = {"claude-haiku": lambda c: ping_claude(c, "haiku"), "claude-opus": lambda c: ping_claude(c, "opus"),
-         "tier2-zai": ping_tier2, "codex": ping_codex, "kimi": ping_kimi, "openrouter-kimi": ping_openrouter,
+         "tier2-zai": ping_tier2, "codex": ping_codex, "kimi": ping_kimi,
          "zai-http": ping_zai, "opencode": ping_opencode, "command-code": ping_cmd}
 
 
@@ -518,17 +509,7 @@ def c_reviewer_openai(ctx):
 def c_reviewer_kimi(ctx):
     if not ctx.cfg["reviewers"]["kimi"].get("available", False):
         return R("skip", "disabled in config")
-    r = via_ping(ctx, "kimi", pre=lambda: which("kimi"))
-    if r["result"] == "fail" and "quota" in r["detail"]:
-        r["hint"] = ("Nothing blocks: reviews fall back to OpenRouter automatically. To avoid the spend, buy extra Kimi usage "
-                     "or set `[reviewers.kimi] available = false` until the reset.")
-    return r
-
-
-def c_kimi_fallback(ctx):
-    if not ctx.cfg["reviewers"]["kimi"].get("available", False):
-        return R("skip", "disabled in config; nothing routes through OpenRouter")
-    return via_ping(ctx, "openrouter-kimi", ["OPENROUTER_API_KEY"])
+    return via_ping(ctx, "kimi", pre=lambda: which("kimi"))
 
 
 def c_reviewer_zai(ctx):
@@ -609,7 +590,7 @@ IMPL = {
     "tier1-route": c_tier1, "gh-auth": c_gh_auth, "gh-push": c_gh_push, "ci-read": c_ci_read,
     "vault-path": c_vault_path, "vault-writable": c_vault_writable, "vault-fence": c_vault_fence,
     "remote": c_remote, "ci-workflow": c_ci_workflow, "no-tracked-secrets": c_no_tracked_secrets, "tests-on-main": c_tests_on_main,
-    "reviewer-openai": c_reviewer_openai, "reviewer-kimi": c_reviewer_kimi, "reviewer-kimi-fallback": c_kimi_fallback,
+    "reviewer-openai": c_reviewer_openai, "reviewer-kimi": c_reviewer_kimi,
     "reviewer-zai": c_reviewer_zai, "reviewer-anthropic": c_reviewer_anthropic, "tier2-zai": c_tier2,
     "tier3-opencode": c_opencode, "tier3-command-code": c_command_code, "bubblewrap": c_bubblewrap,
     "playwright": c_bin("playwright", "Warning only. The first time a UI project needs it, forge asks before installing; declined = scripted manual check"), "bun": c_bin("bun", "needed by bin/watch-pr"),
@@ -717,7 +698,6 @@ def models_table(ctx):
         ("build tier 3b", can(b["tier3"].get("command_code_model")), "CLI `cmd -p` in bwrap", "CC_API_TOKEN → COMMAND_CODE_API_KEY", "credits (unverified)", "command-code"),
         ("reviewer openai", can(rv["openai"].get("model")), "CLI `codex exec`", *codex_auth, "codex"),
         ("reviewer kimi", can(rv["kimi"].get("model")), "CLI `kimi -p`", "OAuth login (~/.kimi-code)", "subscription", "kimi"),
-        ("reviewer kimi fallback", can(rv["kimi"].get("fallback_model")), "HTTP OpenRouter chat/completions", "OPENROUTER_API_KEY", "pay-per-use", "openrouter-kimi"),
         ("reviewer zai", can(rv["zai"].get("model_id") or rv["zai"].get("model")), "HTTP Z.ai /v1/messages", "ZAI_API_TOKEN", "subscription (GLM Coding Plan)", "zai-http"),
         ("reviewer anthropic", can("opus"), "CLI `claude -p --model opus`", "CLAUDE_CODE_OAUTH_TOKEN", "subscription", "claude-opus"),
     ]
