@@ -516,6 +516,8 @@ def c_reviewer_openai(ctx):
 
 
 def c_reviewer_kimi(ctx):
+    if not ctx.cfg["reviewers"]["kimi"].get("available", False):
+        return R("skip", "disabled in config")
     r = via_ping(ctx, "kimi", pre=lambda: which("kimi"))
     if r["result"] == "fail" and "quota" in r["detail"]:
         r["hint"] = ("Nothing blocks: reviews fall back to OpenRouter automatically. To avoid the spend, buy extra Kimi usage "
@@ -524,6 +526,8 @@ def c_reviewer_kimi(ctx):
 
 
 def c_kimi_fallback(ctx):
+    if not ctx.cfg["reviewers"]["kimi"].get("available", False):
+        return R("skip", "disabled in config; nothing routes through OpenRouter")
     return via_ping(ctx, "openrouter-kimi", ["OPENROUTER_API_KEY"])
 
 
