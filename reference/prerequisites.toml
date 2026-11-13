@@ -3,6 +3,7 @@
 # level: required (blocks) | first-use (required on a project's first use) | optional (warns, forge routes around)
 # how:   exists | command | ping (live call, at most once per provider per 24h, cached in ~/.local/state/forge/pings.json)
 # quick: true = also checked on every run (quick mode); pings in quick mode use the cache.
+# projects: optional list of project names; the check runs only for those projects (absent = every project).
 
 [[check]]
 id = "config"
