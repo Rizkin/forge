@@ -292,6 +292,30 @@ def c_forge_repo_clean(ctx):
     return R("fail", "stray .git/opencode marker") if os.path.exists(os.path.join(common.FORGE, ".git", "opencode")) else R("pass", "")
 
 
+def _routing_hits(node, path=""):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            here = f"{path}.{k}" if path else k
+            if k.startswith("fallback"):
+                yield here
+            yield from _routing_hits(v, here)
+    elif isinstance(node, str) and re.search(r"openrouter", node, re.I):
+        yield path
+
+
+def c_no_openrouter(ctx):
+    hits = [f"config {p}" for sec in ("reviewers", "roles") for p in _routing_hits(ctx.cfg.get(sec, {}), sec)]
+    for rel in ("bin/review", "bin/build", "bin/forgelib/checks.py"):
+        try:
+            if re.search(r"openrouter\.ai", open(os.path.join(common.FORGE, rel)).read(), re.I):
+                hits.append(f"{rel} calls the OpenRouter host")
+        except OSError as ex:
+            return R("fail", f"cannot scan {rel}: {ex}")
+    if hits:
+        return R("fail", "; ".join(hits), "Remove the fallback keys, openrouter values or code paths listed")
+    return R("pass", "no route to OpenRouter")
+
+
 def c_tier1(ctx):
     return via_ping(ctx, "claude-haiku", ["CLAUDE_CODE_OAUTH_TOKEN"], lambda: which("claude"), required=True)
 
@@ -587,7 +611,7 @@ def c_dataview(ctx):
 
 IMPL = {
     "config": c_config, "secrets-file": c_secrets_file, "core-bins": c_core_bins, "forge-repo-clean": c_forge_repo_clean,
-    "tier1-route": c_tier1, "gh-auth": c_gh_auth, "gh-push": c_gh_push, "ci-read": c_ci_read,
+    "tier1-route": c_tier1, "no-openrouter-routing": c_no_openrouter, "gh-auth": c_gh_auth, "gh-push": c_gh_push, "ci-read": c_ci_read,
     "vault-path": c_vault_path, "vault-writable": c_vault_writable, "vault-fence": c_vault_fence,
     "remote": c_remote, "ci-workflow": c_ci_workflow, "no-tracked-secrets": c_no_tracked_secrets, "tests-on-main": c_tests_on_main,
     "reviewer-openai": c_reviewer_openai, "reviewer-kimi": c_reviewer_kimi,

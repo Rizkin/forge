@@ -49,6 +49,17 @@ fix = ["Delete ~/.claude/skills/forge/.git/opencode.",
        "Check `git -C ~/.claude/skills/forge status` and the worktree path that was passed to bin/build."]
 
 [[check]]
+id = "no-openrouter-routing"
+category = "machine"
+level = "required"
+for = "no reviewer, tier or fallback may route model calls to openrouter.ai"
+how = "exists"
+run = "scan [reviewers] and [roles] in config.toml for openrouter values or fallback keys; scan bin/review, bin/build and bin/forgelib/checks.py for the openrouter.ai host"
+quick = true
+fix = ["Remove the offending `fallback*` keys or openrouter values from config.toml.",
+       "Remove any code path in bin/review, bin/build or bin/forgelib/checks.py that calls openrouter.ai (the public price-list refresh is allowed)."]
+
+[[check]]
 id = "tier1-route"
 category = "provider"
 level = "required"

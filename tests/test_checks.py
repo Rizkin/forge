@@ -167,3 +167,36 @@ class TestsOnMain(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoOpenRouterRouting(unittest.TestCase):
+    class C:
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+    def result(self, cfg):
+        return checks.c_no_openrouter(self.C(cfg))
+
+    def test_clean_config_passes(self):
+        cfg = {"reviewers": {"zai": {"route": "api", "model_id": "glm-5.3"}}, "roles": {"build": {"tier2": {"base_url": "https://api.z.ai/api/anthropic"}}}}
+        self.assertEqual(self.result(cfg)["result"], "pass")
+
+    def test_reviewer_fallback_key_fails(self):
+        cfg = {"reviewers": {"kimi": {"fallback": "anything"}}, "roles": {}}
+        r = self.result(cfg)
+        self.assertEqual((r["result"], "reviewers.kimi.fallback" in r["detail"]), ("fail", True))
+
+    def test_tier_route_to_openrouter_fails(self):
+        cfg = {"reviewers": {}, "roles": {"build": {"tier3": {"base_url": "https://openrouter.ai/api/v1"}}}}
+        r = self.result(cfg)
+        self.assertEqual((r["result"], "roles.build.tier3.base_url" in r["detail"]), ("fail", True))
+
+    def test_code_calling_the_host_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "bin", "forgelib"))
+            for rel in ("bin/review", "bin/build", "bin/forgelib/checks.py"):
+                open(os.path.join(d, rel), "w").write("x")
+            open(os.path.join(d, "bin", "review"), "w").write('URL = "https://openrouter.ai/api/v1/chat/completions"')
+            with mock.patch.object(checks.common, "FORGE", d):
+                r = self.result({"reviewers": {}, "roles": {}})
+        self.assertEqual((r["result"], "bin/review" in r["detail"]), ("fail", True))

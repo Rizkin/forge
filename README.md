@@ -33,7 +33,7 @@ Judgment: Opus. Status and vault writes: Haiku subagents. Build tiers: 1 Sonnet 
 ## Prerequisites
 Generated from `reference/prerequisites.toml` (`bin/checks --render-docs`). Required items block every run; first-use items block a project's first run; optional items warn and forge routes around them.
 
-- **Required:** `config`, `secrets-file`, `core-bins`, `forge-repo-clean`, `tier1-route`, `gh-auth`, `gh-push`, `ci-read`, `vault-path`, `vault-writable`, `vault-fence`
+- **Required:** `config`, `secrets-file`, `core-bins`, `forge-repo-clean`, `no-openrouter-routing`, `tier1-route`, `gh-auth`, `gh-push`, `ci-read`, `vault-path`, `vault-writable`, `vault-fence`
 - **Required on a project's first use:** `remote`, `ci-workflow`, `no-tracked-secrets`, `tests-on-main`
 - **Optional:** `reviewer-openai`, `reviewer-kimi`, `reviewer-zai`, `reviewer-anthropic`, `tier2-zai`, `tier3-opencode`, `tier3-command-code`, `bubblewrap`, `playwright`, `bun`, `dataview`, `model-opus`, `model-haiku`
 
