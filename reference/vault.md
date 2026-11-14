@@ -13,7 +13,7 @@ Forge/<project>/_board.md
 Forge/<project>/_checks.md          # project checks, latest run only
 Forge/<project>/Epic-<slug>.md      # type: epic, <=40 lines
 Forge/<project>/Story-<slug>.md     # type: story, <=15 lines
-Forge/<project>/T-NNN-<slug>.md     # type: task, body ~25 lines (up to 100 is fine; telemetry callouts excluded)
+Forge/<project>/T-NNN-<slug>.md     # type: task, body ~25 lines (up to 100 is fine; telemetry callouts excluded); may live in <project>/tasks/
 Forge/<project>/spikes/<slug>.md    # <=10 lines
 Forge/<project>/map.md, D-NNN-*.md  # wayfinder (type: decision)
 ```
@@ -23,13 +23,13 @@ Forge/<project>/map.md, D-NNN-*.md  # wayfinder (type: decision)
 type: task | story | epic | decision
 status: todo | doing | blocked | done
 stage: 1-6
-tier: 1-3
+tier: 1-4
 story: "[[Story-slug]]"
 epic: "[[Epic-slug]]"
 project: <name>
 pr: <url or empty>
 blocked_by: [T-001]
-blocked_reason: needs your G3 approval   # optional
+blocked_reason: needs your G3 approval   # optional; "HARD: <one line>" = hard stop at the fix-round cap
 updated: YYYY-MM-DD
 # written by bin/telemetry, never by hand or a model:
 tokens_total: 0

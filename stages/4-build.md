@@ -7,7 +7,8 @@ One Task per session. Start cold from the Task note (`reference/vault.md`).
 1. Read the Task note, its Story and Epic. Set `status: doing`, `stage: 4` (via Haiku writer). Run `bin/telemetry start --project <project> --task <task-id>` (fails open; do not wait on it).
 2. Check `blocked_by` are all done. If not, say so and stop.
 3. Branch from main: `forge/<task-id>-<slug>` in its own worktree (`git worktree add ../<repo>-<task-id> -b <branch>`).
-4. Dispatch the builder by tier with `bin/build --tier N --worktree DIR --prompt-file BRIEF` (`reference/tiers.md`); it logs its own usage and fallthroughs (`--phase fix` for a fix round). The main session orchestrates; it does not build Tier 1-3 tasks itself unless the user says so.
+4. **Task doc.** An Opus subagent (headless: `claude -p --model opus`) writes `docs/forge/<task-id>.md` from `templates/task-doc.md`: architecture and process in plain words a newcomer follows. Commit it alone (`docs: <task-id> architecture and process`) and `git push -u origin <branch>`. `bin/build` and `bin/ralph` refuse to start until it is on the remote. Scope added later by an approved spec change: update the doc and push before that build.
+5. Dispatch the builder by tier with `bin/build --tier N --worktree DIR --prompt-file BRIEF` (`reference/tiers.md`); it logs its own usage and fallthroughs (`--phase fix` for a fix round). Tier 4: `bin/ralph --worktree DIR --prompt-file BRIEF --check "<test command>"` instead; then add `.forge-ralph/learnings.md` to the Task note under `## Tier 4 learnings` (Haiku writer). The main session orchestrates; it does not build Tier 1-4 tasks itself unless the user says so.
 
 ## Builder brief (include verbatim)
 

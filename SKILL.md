@@ -30,7 +30,7 @@ Ambiguous: pick the likeliest, state it and why, proceed (ask only at a HARD gat
 
 ## Gates
 
-HARD (stop until user confirms): **G1** go/no-go after Shape. **G2** spec and tickets approved before building. **G3** irreversible actions (deploy, data deletion, force-push, production writes). Everything else is SOFT: decide, flag in the report. Before G2 be fully interactive; after G2 proceed, stop only if a call would change the approved spec.
+HARD (stop until user confirms): **G1** go/no-go after Shape. **G2** spec and tickets approved before building. **G3** irreversible actions (deploy, data deletion, force-push, production writes). Everything else is SOFT: decide, flag in the report. Before G2 be fully interactive; after G2 proceed, stop only if a call would change the approved spec. One more hard stop: a verifier FAIL or real CI failure after a Task's 3rd fix round (`stages/5-validate.md`; `bin/build` refuses a 4th). Every Task starts with a pushed architecture and process doc (`stages/4-build.md` step 4).
 
 ## Always
 

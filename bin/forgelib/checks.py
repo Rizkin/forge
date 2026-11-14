@@ -98,14 +98,16 @@ def ping_claude(ctx, model):
     return ok, ("OK" if ok else _fail_detail(str(r.get("result", "")) + err)), served, ledger.parse("cli:claude", out), "cli:claude"
 
 
-def ping_tier2(ctx):
+def ping_tier2(ctx, model=None):
     t2 = ctx.cfg["roles"]["build"]["tier2"]
-    rc, out, err = common.sh(["claude", "-p", PING_PROMPT, "--output-format", "json", "--tools", ""],
-                             timeout=90, env=common.zai_claude_env(ctx.cfg, ctx.secrets), cwd=_cwd())
+    env = common.zai_claude_env(ctx.cfg, ctx.secrets)
+    if model:
+        env.update({k: model for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL")})
+    rc, out, err = common.sh(["claude", "-p", PING_PROMPT, "--output-format", "json", "--tools", ""], timeout=90, env=env, cwd=_cwd())
     res = [o for o in common.json_lines(out) if o.get("type") == "result"] or ([json.loads(out)] if out.strip().startswith("{") else [])
     r = res[-1] if res else {}
     ok = rc == 0 and not r.get("is_error") and "OK" in str(r.get("result", ""))
-    served = t2.get("served_model", "glm")
+    served = model or t2.get("served_model", "glm")
     usage = [dict(u, model=served, cost_reported=None) for u in ledger.parse("cli:claude", out)]
     merged = {k: sum(u.get(k, 0) for u in usage) for k in ("in", "out", "cache_read", "cache_write")}
     return ok, ("OK" if ok else _fail_detail(str(r.get("result", "")) + err)), served, [dict(merged, exact=True)] if usage else [], "cli:claude-on-zai"
@@ -196,7 +198,7 @@ def ping_cmd(ctx):
 
 
 PINGS = {"claude-haiku": lambda c: ping_claude(c, "haiku"), "claude-opus": lambda c: ping_claude(c, "opus"),
-         "tier2-zai": ping_tier2, "codex": ping_codex, "kimi": ping_kimi,
+         "tier2-zai": ping_tier2, "tier4-zai": lambda c: ping_tier2(c, tier4_model(c.cfg)), "codex": ping_codex, "kimi": ping_kimi,
          "zai-http": ping_zai, "opencode": ping_opencode, "command-code": ping_cmd}
 
 
@@ -544,9 +546,13 @@ def c_reviewer_anthropic(ctx):
     return via_ping(ctx, "claude-opus", ["CLAUDE_CODE_OAUTH_TOKEN"], lambda: which("claude"))
 
 
-def c_tier2(ctx):
+def c_tier2(ctx, ping="tier2-zai"):
     d = os.path.expanduser(ctx.cfg["roles"]["build"]["tier2"]["config_dir"])
-    return via_ping(ctx, "tier2-zai", ["ZAI_API_TOKEN"], lambda: None if os.path.isdir(d) else R("fail", f"{d} missing", f"mkdir {d}"))
+    return via_ping(ctx, ping, ["ZAI_API_TOKEN"], lambda: None if os.path.isdir(d) else R("fail", f"{d} missing", f"mkdir {d}"))
+
+
+def tier4_model(cfg):
+    return cfg["roles"]["build"].get("tier4", {}).get("model", "glm-4.5-air")
 
 
 def _resolve_bin(ctx, key, name):
@@ -616,6 +622,7 @@ IMPL = {
     "remote": c_remote, "ci-workflow": c_ci_workflow, "no-tracked-secrets": c_no_tracked_secrets, "tests-on-main": c_tests_on_main,
     "reviewer-openai": c_reviewer_openai, "reviewer-kimi": c_reviewer_kimi,
     "reviewer-zai": c_reviewer_zai, "reviewer-anthropic": c_reviewer_anthropic, "tier2-zai": c_tier2,
+    "tier4-zai": lambda ctx: c_tier2(ctx, "tier4-zai"),
     "tier3-opencode": c_opencode, "tier3-command-code": c_command_code, "bubblewrap": c_bubblewrap,
     "playwright": c_bin("playwright", "Warning only. The first time a UI project needs it, forge asks before installing; declined = scripted manual check"), "bun": c_bin("bun", "needed by bin/watch-pr"),
     "dataview": c_dataview,
@@ -718,6 +725,7 @@ def models_table(ctx):
         ("notes, lessons", can(cfg["roles"].get("status_and_notes", "haiku")), "Task subagents; CLI `claude -p --model haiku` (lessons)", "subscription login; CLAUDE_CODE_OAUTH_TOKEN", "subscription", "claude-haiku"),
         ("build tier 1", can(b["tier1"].get("model", "sonnet")), "CLI `claude -p`", "CLAUDE_CODE_OAUTH_TOKEN", "subscription", "claude-haiku"),
         ("build tier 2", can(b["tier2"].get("served_model", "glm")), "CLI `claude -p` → api.z.ai/api/anthropic", "ZAI_API_TOKEN → ANTHROPIC_AUTH_TOKEN", "subscription (GLM Coding Plan)", "tier2-zai"),
+        ("build tier 4", can(tier4_model(cfg)), "bin/ralph → `claude -p` → api.z.ai/api/anthropic", "ZAI_API_TOKEN → ANTHROPIC_AUTH_TOKEN", "subscription (GLM Coding Plan)", "tier4-zai"),
         ("build tier 3a", can(b["tier3"].get("opencode_model")), "CLI `opencode run`", "OPENCODE_API_TOKEN → OPENCODE_API_KEY", "subscription (opencode Go)", "opencode"),
         ("build tier 3b", can(b["tier3"].get("command_code_model")), "CLI `cmd -p` in bwrap", "CC_API_TOKEN → COMMAND_CODE_API_KEY", "credits (unverified)", "command-code"),
         ("reviewer openai", can(rv["openai"].get("model")), "CLI `codex exec`", *codex_auth, "codex"),

@@ -10,8 +10,13 @@ Routing is by provider, not alias. Definitions live in `~/.config/forge/config.t
 | Build Tier 1 (hardest) | Sonnet via `claude -p`, Anthropic subscription login. Strip `ANTHROPIC_*` and Z.ai vars. Never an API key. |
 | Build Tier 2 | GLM (`served_model`, glm-5.3): a separate Claude Code process pointed at Z.ai, own config dir and worktree. It reports Claude model names and costs; telemetry ignores those and uses `served_model`. |
 | Build Tier 3 | first verified of opencode, Command Code, GLM; per-Task override via `tier3_tool:` in the Task note |
+| Build Tier 4 (easiest) | glm-4.5-air (`roles.build.tier4.model`) on the Tier 2 route, only through `bin/ralph` (below). Context 131072, output capped at 32768. Builder family zai. |
 
-`to-tickets` proposes a tier per Task with a reason; tiers are approved at G2. Bug fixes: forge picks and reports.
+`to-tickets` proposes a tier per Task with a reason; tiers are approved at G2. Routine work splits by difficulty: Tier 3 for routine work that needs design inside the Task, Tier 4 for mechanical work with a test command that settles it (a rename, a template, a doc or config change, one small function with clear tests). Bug fixes: forge picks and reports.
+
+## Tier 4: Ralph loop (`bin/ralph`)
+
+Loop 1: up to 3 fresh-context `bin/build --tier 4` runs of the same brief, stopping early once `--check` exits 0. Progress carries between iterations only through `.forge-ralph/progress.md` in the worktree (git-excluded). Then GLM 5.3 (`roles.build.tier4.judge_model`) judges the diff and check output on the Tier 2 Z.ai route with tools off: PASS or FAIL plus up to 5 learnings. The judge shares the builder's family, so Stage 5's cross-family reviewers and the Opus verifier remain the independent check. A PASS on a failing check counts as FAIL. FAIL: loop 2, three more runs with the learnings in the brief. FAIL again: `bin/build --tier 2` takes over in the same worktree with every learning. The whole chain is one builder attempt and one fix round. Exit 75 = infra on the Z.ai route (no escalation, since Tier 2 shares that login). Judge calls use the same GLM plan allowance as the builders. Learnings: `.forge-ralph/learnings.md` and the ledger. Stage 5 reviewers and the verifier still run as usual.
 
 ## Reviewer pool
 

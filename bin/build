@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """forge builder launcher.
 
-usage: build --tier {1,2,3} --worktree DIR (--prompt TEXT | --prompt-file FILE)
+usage: build --tier {1,2,3,4} --worktree DIR (--prompt TEXT | --prompt-file FILE)
              [--tool opencode|command-code|glm] [--model M] [--max-turns N] [--scope GLOBS] [--dry]
              [--project P --task T --phase build|fix]   # telemetry ledger; default from bin/telemetry start
 --dry prints the exact command, working directory and env variable NAMES (never values).
 Runs the builder non-interactively inside DIR. Secrets are passed by environment only.
+Refuses a 4th fix round for a Task and any run before docs/forge/<task>.md is on the pushed branch (forgelib/gates.py).
+Tier 4 (glm-4.5-air on the Tier 2 route) runs only under bin/ralph.
 """
 import re, argparse, json, os, shlex, shutil, subprocess, sys, tomllib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, ledger
+from forgelib import common, gates, ledger
 
 CFG = os.path.expanduser("~/.config/forge/config.toml")
+TIER4 = {"model": "glm-4.5-air", "context_window": 131072, "max_output_tokens": 32768}
 SECRETS = os.path.expanduser("~/.config/forge/secrets.env")
 STRIP = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
          "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ZAI_API_TOKEN"]
@@ -193,6 +196,12 @@ def main():
     tproject, ttask, tphase = ledger.context(a.project, a.task, a.phase or "build")
     tphase = tphase if tphase in ("build", "fix") else "build"
     attempt = a.attempt or ledger.next_attempt(tphase, "builder", tproject, ttask)
+    if a.tier == 4 and not os.environ.get("FORGE_RALPH"):
+        sys.exit("FAIL: Tier 4 runs only inside bin/ralph (3 iterations, judge, a second loop with learnings, then Tier 2): "
+                 "bin/ralph --worktree DIR --prompt-file BRIEF --check CMD")
+    why = gates.refusal(os.path.realpath(a.worktree), tproject, ttask, tphase, attempt)
+    if why:
+        sys.exit(why)
     tele = dict(project=tproject, task=ttask, attempt=attempt)
     passthru = ["--project", tproject, "--task", ttask, "--phase", tphase, "--attempt", str(attempt)]
     prompt = a.prompt if a.prompt is not None else open(a.prompt_file).read()
@@ -220,8 +229,9 @@ def main():
         cmd = claude_cmd(prompt, a.model or cfg["roles"]["build"]["tier1"]["model"], a.max_turns)
         tmodel, troute = a.model or cfg["roles"]["build"]["tier1"]["model"], "cli:claude"
         shown_env = [f"unset {', '.join(STRIP)}"]
-    elif a.tier == 2:
+    elif a.tier in (2, 4):
         t2 = cfg["roles"]["build"]["tier2"]
+        t4 = {**TIER4, **cfg["roles"]["build"].get("tier4", {})}
         env.pop("ANTHROPIC_API_KEY", None)
         env["CLAUDE_CONFIG_DIR"] = os.path.expanduser(t2["config_dir"])
         env["ANTHROPIC_BASE_URL"] = t2["base_url"]
@@ -230,7 +240,7 @@ def main():
         env["ANTHROPIC_AUTH_TOKEN"] = base["ZAI_API_TOKEN"]
         for k, v in t2.get("extra_env", {}).items():
             env[k] = v
-        glm = a.model or base.get("GLM_MODEL")
+        glm = a.model or (t4["model"] if a.tier == 4 else base.get("GLM_MODEL"))
         if glm:
             for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
                 env[k] = glm
@@ -238,6 +248,11 @@ def main():
         tmodel, troute = glm or t2.get("served_model", "glm"), "cli:claude-on-zai"  # claude -p reports Claude names here
         shown_env = ["CLAUDE_CONFIG_DIR=" + t2["config_dir"], "ANTHROPIC_BASE_URL=" + t2["base_url"],
                      "ANTHROPIC_AUTH_TOKEN=<from ZAI_API_TOKEN>", "API_TIMEOUT_MS", "ANTHROPIC_API_KEY removed"]
+        if a.tier == 4:
+            caps = {"CLAUDE_CODE_MAX_OUTPUT_TOKENS": t4["max_output_tokens"], "CLAUDE_CODE_MAX_CONTEXT_TOKENS": t4["context_window"],
+                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": t4["context_window"]}
+            env.update({k: str(v) for k, v in caps.items()})
+            shown_env += [f"ANTHROPIC_MODEL={glm}"] + [f"{k}={v}" for k, v in caps.items()]
     elif a.tier == 3:
         if tool == "opencode":
             env["OPENCODE_API_KEY"] = base.get("OPENCODE_API_TOKEN", "")
@@ -274,7 +289,7 @@ def main():
         else:
             sys.exit(f"unknown tier3 tool: {tool}")
     else:
-        sys.exit("tier must be 1, 2 or 3")
+        sys.exit("tier must be 1, 2, 3 or 4")
 
     fam = {"kimi": "kimi", "moonshot": "kimi", "deepseek": "deepseek", "glm": "zai", "zai-org": "zai", "z-ai": "zai",
            "gpt": "openai", "openai": "openai", "claude": "anthropic", "anthropic": "anthropic", "minimax": "minimax",
@@ -282,7 +297,7 @@ def main():
     dflt = t3.get("opencode_model", "") if a.tier == 3 and tool == "opencode" else \
         (t3.get("command_code_model") or "deepseek/deepseek-v4.1-flash") if a.tier == 3 and tool == "command-code" else ""
     m = (a.model or dflt or "").lower()
-    print("builder_family:", next((v for k, v in fam.items() if k in m), "zai" if a.tier == 2 else "anthropic" if a.tier == 1 else "unknown"),
+    print("builder_family:", next((v for k, v in fam.items() if k in m), "zai" if a.tier in (2, 4) else "anthropic" if a.tier == 1 else "unknown"),
           "(pass as bin/review --builder; the pool excludes it)", file=sys.stderr)
     wt = os.path.realpath(os.path.abspath(a.worktree))
     forge_root = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -297,7 +312,7 @@ def main():
         """Ledger line for this builder run (fail-open; never in the repo or PR)."""
         try:
             usage = ledger.parse(troute, out_text)
-            if a.tier == 2:
+            if a.tier in (2, 4):
                 usage = [{"in": sum(u["in"] for u in usage), "out": sum(u["out"] for u in usage),
                           "cache_read": sum(u.get("cache_read", 0) for u in usage),
                           "cache_write": sum(u.get("cache_write", 0) for u in usage), "exact": True}] if usage else []

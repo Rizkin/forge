@@ -268,6 +268,17 @@ class CommitConfig(unittest.TestCase):
             self.assertEqual(g("log", "-1", "--format=%s").stdout.strip(), "forge edit 2")
 
 
+class NotePath(unittest.TestCase):
+    def test_finds_task_notes_in_a_tasks_folder(self):
+        vault = tempfile.mkdtemp(prefix="forge-vault-")
+        os.makedirs(os.path.join(vault, "Forge", "p", "tasks"))
+        os.makedirs(os.path.join(vault, "Forge", "p", "escalations"))
+        note = os.path.join(vault, "Forge", "p", "tasks", "C-00-boot.md")
+        for path in (note, os.path.join(vault, "Forge", "p", "escalations", "C-00.md")):
+            open(path, "w").close()
+        self.assertEqual(render.note_path({"vault": {"path": vault}}, "p", "C-00"), note)
+
+
 class CliFailOpen(unittest.TestCase):
     def test_telemetry_exits_zero_with_broken_config(self):
         env = dict(os.environ, FORGE_CONFIG=os.path.join(TMP, "missing.toml"))

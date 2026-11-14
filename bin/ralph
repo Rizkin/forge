@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""forge Tier 4: a Ralph loop on glm-4.5-air, judged by GLM 5.3 (roles.build.tier4.judge_model), escalating to Tier 2 with learnings.
+
+usage: ralph --worktree DIR (--prompt TEXT | --prompt-file FILE) --check CMD [--base BRANCH] [--scope GLOBS]
+             [--max-turns N] [--project P --task T --phase build|fix]
+Up to 3 fresh `bin/build --tier 4` iterations (stopping early once CMD exits 0), then the judge says PASS or FAIL.
+FAIL: a second loop of 3 with the judge's learnings. FAIL again: `bin/build --tier 2` with every learning.
+The whole chain is one builder attempt (one fix round). Progress and learnings live in <worktree>/.forge-ralph/ (git-excluded).
+Exit 0 = passed (Tier 4 or the Tier 2 takeover); 75 = infra (quota, auth) on the builder or judge route.
+"""
+import argparse, os, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, gates, ledger, ralph
+
+BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build")
+
+
+def git_exclude(wt):
+    gd = subprocess.run(["git", "-C", wt, "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=True).stdout.strip()
+    path = os.path.join(gd if os.path.isabs(gd) else os.path.join(wt, gd), "info", "exclude")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    have = open(path).read().split() if os.path.exists(path) else []
+    if ".forge-ralph/" not in have:
+        with open(path, "a") as f:
+            f.write("\n.forge-ralph/\n")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--worktree", required=True)
+    ap.add_argument("--prompt")
+    ap.add_argument("--prompt-file")
+    ap.add_argument("--check", required=True, help="shell command, run in the worktree, that exits 0 when the Task's tests pass")
+    ap.add_argument("--base", default="main")
+    ap.add_argument("--scope")
+    ap.add_argument("--max-turns", type=int, default=40)
+    ap.add_argument("--project")
+    ap.add_argument("--task")
+    ap.add_argument("--phase", choices=["build", "fix"])
+    a = ap.parse_args()
+    project, task, phase = ledger.context(a.project, a.task, a.phase or "build")
+    phase = phase if phase in ("build", "fix") else "build"
+    attempt = ledger.next_attempt(phase, "builder", project, task)
+    wt = os.path.realpath(a.worktree)
+    why = gates.refusal(wt, project, task, phase, attempt)
+    if why:
+        sys.exit(why)
+    brief = a.prompt if a.prompt is not None else open(a.prompt_file).read()
+    doc = gates.task_doc(task)
+    if not gates.adhoc(project, task):
+        brief += ralph.protect_note(doc)
+    git_exclude(wt)
+    state = os.path.join(wt, ".forge-ralph")
+    os.makedirs(state, exist_ok=True)
+    cfg, secrets = common.load_cfg(), common.load_secrets()
+    if not secrets.get("ZAI_API_TOKEN"):
+        sys.exit("FAIL: ZAI_API_TOKEN not set; Tier 4 builds and judges on the Z.ai route")
+    model = ralph.judge_model(cfg)
+    passthru = ["--max-turns", str(a.max_turns), *(["--scope", a.scope] if a.scope else []),
+                "--project", project, "--task", task, "--phase", phase, "--attempt", str(attempt)]
+
+    def run_build(tier, prompt, env):
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(prompt)
+        try:
+            return subprocess.run([sys.executable, BUILD, "--tier", str(tier), "--worktree", wt, "--prompt-file", f.name,
+                                   *passthru], env=env).returncode
+        finally:
+            os.unlink(f.name)
+
+    def build(note):
+        if run_build(4, brief + note, dict(os.environ, FORGE_RALPH="1")) == 75:
+            sys.exit("tier4 infra failure (Z.ai quota or auth); Tier 2 shares that login, so not escalating")
+        if not gates.doc_intact(wt, project, task):
+            ledger.event(phase, "ralph", "fail", f"builder removed {doc}", project=project, task=task)
+            sys.exit(f"FAIL: the builder removed or moved {doc}. Restore it from the pushed branch "
+                     f"(git checkout @{{u}} -- {doc}), commit, and rerun bin/ralph.")
+
+    def check():
+        r = subprocess.run(["bash", "-lc", a.check], cwd=wt, capture_output=True, text=True, timeout=1800)
+        return r.returncode == 0, (r.stdout + r.stderr)[-4000:]
+
+    def judge(ok, out, learnings):
+        diff, _ = common.get_diff(a.base, cwd=wt, skip=(doc,))
+        if common.scan(diff):
+            sys.exit("FAIL: possible secrets on added diff lines; refusing to send the diff to the judge")
+        prompt = ralph.JUDGE.format(given="; ".join(learnings) or "none", brief=brief, check=a.check,
+                                    status="PASSED" if ok else "FAILED", check_out=common.redact(out, 4000), diff=diff[:150000])
+        cmd = ["claude", "-p", "--output-format", "json", "--tools", "", "--max-turns", "1"]
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, env=ralph.judge_env(cfg, secrets), cwd=wt, timeout=900)
+        if r.returncode:
+            ledger.event(phase, "judge:zai", "error", f"judge exit {r.returncode}: {common.redact(r.stderr, 120)}", project=project, task=task)
+            sys.exit(75)
+        text = ledger.text_of("cli:claude", r.stdout)
+        v = ralph.parse_verdict(text)
+        rows = ledger.parse("cli:claude", r.stdout)
+        usage = [{k: sum(u.get(k, 0) for u in rows) for k in ("in", "out", "cache_read", "cache_write")} | {"exact": True}] if rows else []
+        ledger.log(phase, "judge:zai", "cli:claude-on-zai", model=model, usage=usage, prompt=prompt, output=text,
+                   outcome="pass" if v.passed and ok else "fail", reason=v.reason, project=project, task=task)
+        print(f"judge: {'PASS' if v.passed else 'FAIL'}: {v.reason}", file=sys.stderr)
+        return v
+
+    out = ralph.run(build, check, judge)
+    with open(os.path.join(state, "learnings.md"), "w") as f:
+        f.write("".join(f"- {l}\n" for l in out.learnings))
+    summary = f"{out.loops} judged loops, {out.iterations} iterations, {len(out.learnings)} learnings"
+    ledger.event(phase, "ralph", "pass" if out.passed else "fail", summary + ("" if out.passed else "; escalated to tier 2"),
+                 project=project, task=task)
+    if out.passed:
+        print(f"tier4 PASS: {summary}", file=sys.stderr)
+        return
+    print(f"tier4 FAIL: {summary}; escalating to tier 2 with the learnings", file=sys.stderr)
+    sys.exit(run_build(2, ralph.escalation_brief(brief, out), {k: v for k, v in os.environ.items() if k != "FORGE_RALPH"}))
+
+
+main()

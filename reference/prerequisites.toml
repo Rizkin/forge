@@ -247,6 +247,18 @@ quick = true
 fix = ["Create ~/.claude-zai (`mkdir ~/.claude-zai`).", "Add ZAI_API_TOKEN to secrets.env."]
 
 [[check]]
+id = "tier4-zai"
+category = "provider"
+level = "optional"
+for = "Tier 4 builder: glm-4.5-air on the Tier 2 route, run by bin/ralph"
+how = "ping"
+ping = "tier4-zai"
+run = "claude -p on the Tier 2 env with ANTHROPIC_MODEL=<roles.build.tier4.model> (default glm-4.5-air)"
+key_vars = ["ZAI_API_TOKEN"]
+quick = true
+fix = ["Same as tier2-zai.", "Model refused: check that your GLM Coding Plan lists the model in roles.build.tier4.model."]
+
+[[check]]
 id = "tier3-opencode"
 category = "provider"
 level = "optional"

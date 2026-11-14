@@ -19,4 +19,6 @@ Per Task. Ends in a merge, or a reported failure.
 
 with the next unblocked Task from the frontier. The user pastes it; forge does not continue in the same context.
 
-FAIL from a verifier or review: `bin/telemetry phase --phase fix`, return the Task to Stage 4 with findings. After two failures at the same gate, stop and use the attack-the-premise skill.
+FAIL from a verifier or review: `bin/telemetry phase --phase fix`, return the Task to Stage 4 with findings. After two failures at the same gate, use the attack-the-premise skill before the next fix.
+
+**Fix-round cap: 3 per Task**, counted across all its PRs (a `bin/ralph` chain is one round). `bin/build --phase fix` refuses a 4th. At the cap, rebuild nothing: run the verifier (step 3) on the current head. PASS or PASS+NOTES with green CI: merge (step 6) and list the leftover findings under `## Follow-ups` in the Task note. Verifier FAIL or a real (not flaky) CI failure at the cap is a **hard stop**: Task `status: blocked`, `blocked_reason: "HARD: <one line>"`, report to the user, stop. Nothing else stops the Task after G2 except G3 and a call that would change the approved spec.

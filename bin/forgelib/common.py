@@ -16,6 +16,22 @@ SECRET_RE = [re.compile(p) for p in SECRET_PATTERNS]
 LONG_TOKEN = re.compile(r"\b[A-Za-z0-9_\-\.]{40,}\b")
 
 
+def get_diff(base, cwd=None, skip=()):
+    """(diff of base...HEAD without secrets-type files or the `skip` paths, the skipped file names)."""
+    run = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, check=True, cwd=cwd).stdout
+    names = run("diff", "--name-only", f"{base}...HEAD").split()
+    dropped = lambda n: SKIP_FILES.search(n) or n in skip
+    keep = [n for n in names if not dropped(n)]
+    skipped = [n for n in names if dropped(n)]
+    return (run("diff", f"{base}...HEAD", "--", *keep) if keep else ""), skipped
+
+
+def scan(diff):
+    """Line numbers of added diff lines that look like secrets (never their content)."""
+    return [i for i, line in enumerate(diff.splitlines(), 1)
+            if line.startswith("+") and not line.startswith("+++") and any(p.search(line) for p in SECRET_RE)]
+
+
 def load_cfg():
     with open(CFG, "rb") as f:
         return tomllib.load(f)

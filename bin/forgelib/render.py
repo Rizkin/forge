@@ -17,9 +17,12 @@ def lessons_path(project, task):
 
 def note_path(cfg, project, task):
     d = os.path.join(common.vault_forge(cfg), project)
-    hits = sorted(glob.glob(os.path.join(glob.escape(d), glob.escape(task) + "-*.md"))) + \
-        sorted(glob.glob(os.path.join(glob.escape(d), glob.escape(task) + ".md")))
-    return hits[0] if hits else None
+    for folder in (glob.escape(d), glob.escape(os.path.join(d, "tasks"))):
+        hits = sorted(glob.glob(os.path.join(folder, glob.escape(task) + "-*.md"))) + \
+            sorted(glob.glob(os.path.join(folder, glob.escape(task) + ".md")))
+        if hits:
+            return hits[0]
+    return None
 
 
 def collect(cfg, project, task, with_transcript=True):
