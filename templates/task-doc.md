@@ -21,6 +21,7 @@ flowchart LR
 2. **Test seam:** the test written first and what it proves.
 3. **Review and verify:** reviewer families, the verifier's checks, the CI gate.
 4. **Merge and after:** what changes on main; how to undo it if it goes wrong.
+5. **Roles and skills:** role names and skill names with their match labels (no skill text).
 
 ## Risks and open questions
 Each risk with how the Task detects it. Open questions with the default taken.

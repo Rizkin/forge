@@ -7,11 +7,13 @@ usage: build --tier {1,2,3,4} --worktree DIR (--prompt TEXT | --prompt-file FILE
 --dry prints the exact command, working directory and env variable NAMES (never values).
 Runs the builder non-interactively inside DIR. Secrets are passed by environment only.
 Refuses a 4th fix round for a Task and any run before docs/forge/<task>.md is on the pushed branch (forgelib/gates.py).
+Appends the Task note's `skills:` (at most 3, 6,000 words) to the prompt and prints one `skills:` line each to stderr (forgelib/skills.py);
+a skill that is unknown or fails its hash check refuses the run. Ad-hoc runs get none.
 Tier 4 (glm-4.5-air on the Tier 2 route) runs only under bin/ralph.
 """
 import re, argparse, json, os, shlex, shutil, subprocess, sys, tomllib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, gates, ledger
+from forgelib import common, gates, ledger, skills
 
 CFG = os.path.expanduser("~/.config/forge/config.toml")
 TIER4 = {"model": "glm-4.5-air", "context_window": 131072, "max_output_tokens": 32768}
@@ -177,6 +179,26 @@ def claude_cmd(prompt, model, turns):
     return c
 
 
+def with_skills(prompt, worktree, project, task):
+    """The prompt plus the skills block for the Task note's `skills:` field (forgelib/skills.py). A problem finding the vault or the
+    note means no skills; a skill that is unknown or fails its hash check refuses the run."""
+    try:
+        cfg = common.load_cfg()
+        keys = skills.task_fields(cfg, project, task)["skills"]
+    except Exception:
+        return prompt
+    if not keys:
+        return prompt
+    wt = os.path.realpath(worktree)
+    try:
+        block, lines = skills.brief_block(cfg, keys, wt if os.path.isdir(wt) else None)
+    except skills.SkillError as ex:
+        sys.exit(f"FAIL: {ex}. Run bin/skills sync, or fix the Task note's skills: field.")
+    for l in lines:
+        print(l, file=sys.stderr)
+    return prompt.rstrip("\n") + "\n\n" + block
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tier", type=int, required=True)
@@ -192,6 +214,7 @@ def main():
     ap.add_argument("--task")
     ap.add_argument("--phase", default=None, choices=["build", "fix"])
     ap.add_argument("--attempt", type=int, help=argparse.SUPPRESS)  # carried across a fallthrough chain
+    ap.add_argument("--skills-done", action="store_true", help=argparse.SUPPRESS)  # the prompt already carries the Task's skills
     a = ap.parse_args()
     tproject, ttask, tphase = ledger.context(a.project, a.task, a.phase or "build")
     tphase = tphase if tphase in ("build", "fix") else "build"
@@ -205,6 +228,9 @@ def main():
     tele = dict(project=tproject, task=ttask, attempt=attempt)
     passthru = ["--project", tproject, "--task", ttask, "--phase", tphase, "--attempt", str(attempt)]
     prompt = a.prompt if a.prompt is not None else open(a.prompt_file).read()
+    if not a.skills_done and not gates.adhoc(tproject, ttask):
+        prompt = with_skills(prompt, a.worktree, tproject, ttask)
+        passthru.append("--skills-done")  # a fallthrough re-exec gets the finished prompt; it must not add the block again
     cfg = tomllib.load(open(CFG, "rb"))
     base = load_env()
     env = dict(os.environ)  # not secrets.env: each tier adds only the secret it needs

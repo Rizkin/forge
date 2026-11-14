@@ -8,6 +8,9 @@ epic: "[[Epic-SLUG]]"
 project: PROJECT
 pr: 
 blocked_by: []
+roles: []
+skills: []
+verify_skills: []
 updated: DATE
 ---
 # T-NNN: TITLE

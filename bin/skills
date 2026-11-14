@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""forge skills: a verified local copy of the vetted skills collection, and lookups over it (forgelib/skills.py).
+
+usage: skills sync                                 # rebuild the store from [skills].master; prints counts and every rejection
+       skills search "<need>" [--top N]            # skills ranked for a need
+       skills role "<name>" [--top N]              # nearest catalog roles, with status and mapped skills
+       skills show <key>                           # a skill's text, after hash verification
+       skills brief --project P --task T [--field skills|verify_skills]   # the brief block for a Task (no worktree)
+       skills check                                # verify every stored skill; exit 1 on any failure
+A key is <repository>:<skill directory>, e.g. addyosmani/agent-skills:skills/ci-cd-and-automation.
+Text files only: this never runs or copies a script from the collection and never fetches anything.
+"""
+import argparse, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, skills
+
+
+def load_cfg():
+    try:
+        return common.load_cfg()
+    except FileNotFoundError:
+        return {}
+
+
+def short(s, n):
+    s = " ".join(str(s).split())
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("sync")
+    p = sub.add_parser("search")
+    p.add_argument("query")
+    p.add_argument("--top", type=int, default=10)
+    p = sub.add_parser("role")
+    p.add_argument("name")
+    p.add_argument("--top", type=int, default=5)
+    p = sub.add_parser("show")
+    p.add_argument("key")
+    p = sub.add_parser("brief")
+    p.add_argument("--project", required=True)
+    p.add_argument("--task", required=True)
+    p.add_argument("--field", default="skills", choices=["skills", "verify_skills"])
+    sub.add_parser("check")
+    a = ap.parse_args()
+    cfg = load_cfg()
+    s = skills.settings(cfg)
+    try:
+        run(a, cfg, s)
+    except skills.SkillError as ex:
+        sys.exit(f"FAIL: {ex}")
+
+
+def run(a, cfg, s):
+    if a.cmd == "sync":
+        r = skills.sync(s["master"], s["store"])
+        print(f"master: {s['master']}\nstore: {s['store']}")
+        print(f"skills: {r['skills']}\nrejected: {len(r['rejected'])}\nreferences: {r['references']}\nskipped files: {r['skipped_files']}")
+        for x in r["rejected"]:
+            print(f"  rejected {x['key']}: {x['reason']}")
+        return
+    index = skills.load_index(s["store"])
+    if a.cmd == "search":
+        hits = skills.search(index, a.query, a.top)
+        if not hits:
+            print("no skill matches")
+        for h in hits:
+            print(f"{h['score']:7.2f}  {h['key']}  [{h['words']}w, {h['license'] or 'no licence stated'}]\n         {short(h['description'], 110)}")
+    elif a.cmd == "role":
+        for r in skills.nearest_roles(index, a.name, a.top):
+            print(f"row {r['row']}  {r['role']}  [{r['category']}]  match {r['score']:.2f}\n  status: {r['status']}\n  note: {short(r['gap_note'], 140)}")
+            for m in r["skills"]:
+                print(f"  {m['rank']}. {m['key']}  ({m['match']})")
+            if not r["skills"]:
+                print("  (no skills mapped)")
+    elif a.cmd == "show":
+        sys.stdout.write(skills._read_verified(s["store"], index, a.key)[1])
+    elif a.cmd == "brief":
+        keys = skills.task_fields(cfg, a.project, a.task)[a.field]
+        keys = keys[:1] if a.field == "verify_skills" else keys
+        block, lines = skills.brief_block(cfg, keys)
+        sys.stdout.write(block)
+        print("\n".join(lines) if lines else f"no {a.field} on {a.project}/{a.task}", file=sys.stderr)
+    elif a.cmd == "check":
+        bad = []
+        for key in index["skills"]:
+            try:
+                skills.verify(s["store"], index, key)
+            except skills.SkillError as ex:
+                bad.append(str(ex))
+        for b in bad:
+            print(f"FAIL: {b}")
+        print(f"{len(index['skills']) - len(bad)} of {len(index['skills'])} skills verified")
+        if bad:
+            sys.exit(1)
+
+
+main()

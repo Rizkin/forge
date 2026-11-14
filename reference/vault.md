@@ -11,6 +11,7 @@ Forge/_checks.md                    # machine checks (bin/checks --machine-only)
 Forge/_prerequisites.md             # generated from reference/prerequisites.toml
 Forge/<project>/_board.md
 Forge/<project>/_checks.md          # project checks, latest run only
+Forge/<project>/Roles.md            # type: roles, one block per role (templates/roles.md); skill keys and labels only, never skill text
 Forge/<project>/Epic-<slug>.md      # type: epic, <=40 lines
 Forge/<project>/Story-<slug>.md     # type: story, <=15 lines
 Forge/<project>/T-NNN-<slug>.md     # type: task, body ~25 lines (up to 100 is fine; telemetry callouts excluded); may live in <project>/tasks/
@@ -30,6 +31,9 @@ project: <name>
 pr: <url or empty>
 blocked_by: [T-001]
 blocked_reason: needs your G3 approval   # optional; "HARD: <one line>" = hard stop at the fix-round cap
+roles: ["Pipeline engineer"]             # from Roles.md; inline list, items double-quoted
+skills: ["addyosmani/agent-skills:skills/ci-cd-and-automation"]   # skill keys, at most 3, most relevant first; bin/build adds their text to the brief
+verify_skills: ["petrkindlmann/qa-skills:skills/<name>"]          # at most 1; given to the verifier (bin/skills brief --field verify_skills)
 updated: YYYY-MM-DD
 # written by bin/telemetry, never by hand or a model:
 tokens_total: 0

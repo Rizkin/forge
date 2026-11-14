@@ -314,6 +314,17 @@ quick = true
 fix = ["`curl -fsSL https://bun.sh/install | bash` (forge asks first)."]
 
 [[check]]
+id = "skills-store"
+category = "machine"
+level = "optional"
+for = "Stage 2 roles-and-skills step and the skills block bin/build adds to briefs"
+how = "exists"
+run = "~/.local/share/forge/skills/index.json exists and bin/skills check is clean"
+quick = true
+fix = ["Run `bin/skills sync` (copies the approved, hash-checked skills from the master collection in config.toml [skills]).",
+       "Without it a Task note's skills: field refuses the build; Tasks without skills are unaffected."]
+
+[[check]]
 id = "dataview"
 category = "vault"
 level = "optional"

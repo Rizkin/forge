@@ -1,6 +1,6 @@
 """Pre-run checks. Safety checks fail CLOSED: an unknown or crashed required check counts as a failure."""
 import concurrent.futures as cf, glob, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time, tomllib, urllib.error, urllib.request
-from . import common, ledger, prices, tomledit
+from . import common, ledger, prices, skills, tomledit
 
 REGISTRY = os.path.join(common.FORGE, "reference", "prerequisites.toml")
 PING_PROMPT = "Reply with exactly: OK"
@@ -615,6 +615,23 @@ def c_dataview(ctx):
     return R("pass", "installed") if os.path.isdir(d) else R("fail", "Dataview not installed", "Obsidian > Community plugins > Dataview")
 
 
+def c_skills_store(ctx):
+    store = skills.settings(ctx.cfg)["store"]
+    try:
+        index = skills.load_index(store)
+    except skills.SkillError:
+        return R("fail", "no skills index", "bin/skills sync")
+    bad = []
+    for key in index["skills"]:
+        try:
+            skills.verify(store, index, key)
+        except skills.SkillError:
+            bad.append(key)
+    if bad:
+        return R("fail", f"{len(bad)} stored skills fail their hash check, first: {bad[0]}", "bin/skills sync")
+    return R("pass", f"{len(index['skills'])} skills verified")
+
+
 IMPL = {
     "config": c_config, "secrets-file": c_secrets_file, "core-bins": c_core_bins, "forge-repo-clean": c_forge_repo_clean,
     "tier1-route": c_tier1, "no-openrouter-routing": c_no_openrouter, "gh-auth": c_gh_auth, "gh-push": c_gh_push, "ci-read": c_ci_read,
@@ -625,7 +642,7 @@ IMPL = {
     "tier4-zai": lambda ctx: c_tier2(ctx, "tier4-zai"),
     "tier3-opencode": c_opencode, "tier3-command-code": c_command_code, "bubblewrap": c_bubblewrap,
     "playwright": c_bin("playwright", "Warning only. The first time a UI project needs it, forge asks before installing; declined = scripted manual check"), "bun": c_bin("bun", "needed by bin/watch-pr"),
-    "dataview": c_dataview,
+    "dataview": c_dataview, "skills-store": c_skills_store,
     "model-opus": lambda ctx: via_ping(ctx, "claude-opus", ["CLAUDE_CODE_OAUTH_TOKEN"]),
     "model-haiku": lambda ctx: via_ping(ctx, "claude-haiku", ["CLAUDE_CODE_OAUTH_TOKEN"]),
 }

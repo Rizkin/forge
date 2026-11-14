@@ -169,6 +169,17 @@ def in_git_worktree(path):
     return False
 
 
+def git_exclude(wt, pattern):
+    """Add `pattern` to the worktree repo's .git/info/exclude (once), so a state folder never shows up in git status."""
+    gd = subprocess.run(["git", "-C", wt, "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=True).stdout.strip()
+    path = os.path.join(gd if os.path.isabs(gd) else os.path.join(wt, gd), "info", "exclude")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    have = open(path).read().split() if os.path.exists(path) else []
+    if pattern not in have:
+        with open(path, "a") as f:
+            f.write(f"\n{pattern}\n")
+
+
 def sh(cmd, timeout=10, env=None, cwd=None, input=None):
     """(rc, stdout, stderr); rc 124 on timeout, 127 if missing.
     PWD follows cwd: some CLIs (opencode) trust $PWD over the real cwd and would act on the caller's repo."""
