@@ -3,23 +3,55 @@
 
 usage: review [--base BRANCH] [--n N] [--builder FAMILY] [--session FAMILY]
               [--prompt TEXT] [--out DIR] [--prompt-only] [--list]
+              [--since SHA --prior FILE]            # re-review of a fix: only SHA...HEAD, against the earlier findings
 Collects the diff (git diff BASE...HEAD), refuses to send secrets, fans out to
 reviewer families other than the session's and the builder's, prints findings.
 Secret values are never printed or written.
+Reviewers reply in JSON (forgelib/findings.py). A reply that does not parse is that reviewer failing, never "no findings".
+Writes <out>/<reviewer>.md and <out>/findings.json; the last stdout line is the gate, computed here and not by the caller:
+  fix_required: true|false (blockers N, majors proven N, majors unproven N, minors N, deferred N)
+True = a blocker, or a major with evidence (a failing test or command output). Everything else belongs under Follow-ups.
+With --since, new findings on files outside the fix diff are deferred, and an earlier blocker or proven major that is not_fixed
+(or that no reviewer answered for) is carried into findings.json and keeps fix_required true.
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, sys, tempfile, time, tomllib, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, ledger
+from forgelib import common, findings, ledger
 from forgelib.common import CFG, SKIP_FILES, SECRET_RE, get_diff, load_env, scan
+
+SHAPE = """{{"severity": "blocker|major|minor", "file": "<path>", "line": <n>, "claim": "<the concrete failing scenario>", "evidence": "<a failing test name or command output that proves it, or empty>"}}"""
+SCALE = """blocker = wrong results, data loss, security hole, or the acceptance criteria are not met. major = a real defect short of that. minor = everything else."""
 
 PROMPT = """You are an adversarial code reviewer. Review the diff below for correctness bugs, security holes,
 broken edge cases, missing tests, and violations of near-zero comments (comments that restate code or explain
-surprises). Report only findings you can justify from the diff. For each: file:line, severity
-(blocker/major/minor), the concrete failing scenario. No praise, no summary. If nothing is wrong say NO FINDINGS.
+surprises). Report only findings you can justify from the diff. No praise, no summary.
+
+Reply with JSON only:
+{{"findings": [""" + SHAPE + """]}}
+""" + SCALE + """
+No findings: {{"findings": []}}.
 
 {extra}
 
 DIFF:
+{diff}
+"""
+
+DELTA_PROMPT = """You are an adversarial code reviewer checking a FIX. Below are the findings from the earlier review, numbered,
+and then the diff of the fix only. For each numbered finding say whether this diff fixed it. Report a new finding only if
+this diff introduced it. No praise, no summary.
+
+Reply with JSON only:
+{{"prior": [{{"id": <n>, "status": "fixed|not_fixed"}}], "findings": [""" + SHAPE + """]}}
+""" + SCALE + """
+No new findings: {{"findings": []}}.
+
+{extra}
+
+EARLIER FINDINGS:
+{prior}
+
+FIX DIFF:
 {diff}
 """
 
@@ -79,6 +111,35 @@ def available(name, cfg, env):
     return True
 
 
+def changed_files(since):
+    """Files the fix touched (since...HEAD), without secrets-type files."""
+    r = subprocess.run(["git", "diff", "--name-only", f"{since}...HEAD"], capture_output=True, text=True, check=True)
+    return [n for n in r.stdout.split() if not SKIP_FILES.search(n)]
+
+
+def gate(out, answered, prior, fix_files, phase, tele):
+    """Compute fix_required from the reviewers' parsed replies, write <out>/findings.json, log it, and return the line to print.
+    fix_files is None for a full review. In a re-review, new findings outside the fix diff are deferred, and an earlier blocker or
+    proven major stays open (carried into findings.json) unless every reviewer that answered for it says fixed."""
+    tagged = [dict(x, reviewer=name) for name, parsed in answered for x in parsed["findings"]]
+    deferred, status = [], []
+    if fix_files is not None:
+        tagged, deferred = findings.scope_to(tagged, fix_files)
+        for i, p in enumerate(prior, 1):
+            said = [s["status"] for _, parsed in answered for s in parsed["prior"] if s["id"] == i]
+            status.append({"id": i, "status": "fixed" if said and all(s == "fixed" for s in said) else "not_fixed"})
+        tagged = [dict(p, carried=True) for p, s in zip(prior, status) if s["status"] == "not_fixed" and findings.needs_fix(p)] + tagged
+    need = findings.fix_required(tagged)
+    c = findings.counts(tagged)
+    c["deferred"] = len(deferred)
+    line = (f"fix_required: {'true' if need else 'false'} (blockers {c['blockers']}, majors proven {c['majors_proven']}, "
+            f"majors unproven {c['majors_unproven']}, minors {c['minors']}, deferred {c['deferred']})")
+    with open(os.path.join(out, "findings.json"), "w") as f:
+        json.dump({"findings": tagged, "deferred": deferred, "prior": status, "fix_required": need, "counts": c}, f, indent=1)
+    ledger.event(phase, "findings", "fail" if need else "pass", line.split(": ", 1)[1], **tele)
+    return line
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="main")
@@ -92,7 +153,19 @@ def main():
     ap.add_argument("--project", help="telemetry ledger (default: env FORGE_PROJECT / current Task)")
     ap.add_argument("--task")
     ap.add_argument("--phase", default="review", choices=["review", "verify", "checks"])
+    ap.add_argument("--since", help="re-review a fix: send only SHA...HEAD (needs --prior)")
+    ap.add_argument("--prior", help="findings.json of the earlier review (needs --since)")
     a = ap.parse_args()
+    if bool(a.since) != bool(a.prior):
+        sys.exit("FAIL: --since and --prior go together (the fix diff and the earlier findings.json)")
+    prior = []
+    if a.prior:
+        try:
+            with open(a.prior) as fh:
+                prior = [x for x in json.load(fh)["findings"] if isinstance(x, dict)]
+        except (OSError, ValueError, KeyError, TypeError) as ex:
+            sys.exit(f"FAIL: --prior {a.prior} is not a findings.json: {type(ex).__name__}")
+        prior = [dict(findings.normalize(x), reviewer=str(x.get("reviewer", ""))) for x in prior]
 
     cfg = tomllib.load(open(CFG, "rb"))
     tele = dict(project=a.project, task=a.task)
@@ -112,7 +185,7 @@ def main():
     if a.prompt_only:
         prompt = "Reply with exactly: OK"
     else:
-        diff, skipped = get_diff(a.base)
+        diff, skipped = get_diff(a.since or a.base)
         if skipped:
             print(f"NOTE: not sent (secrets-type files): {skipped}", file=sys.stderr)
         hits = scan(diff)
@@ -122,7 +195,13 @@ def main():
         if not diff.strip():
             print("FAIL: empty diff", file=sys.stderr)
             sys.exit(4)
-        prompt = PROMPT.format(extra=a.prompt, diff=diff)
+        if a.since:
+            fix_files = changed_files(a.since)
+            numbered = json.dumps([{"id": i, **{k: x[k] for k in ("severity", "file", "line", "claim", "evidence")}}
+                                   for i, x in enumerate(prior, 1)], indent=1)
+            prompt = DELTA_PROMPT.format(extra=a.prompt, prior=numbered, diff=diff)
+        else:
+            prompt = PROMPT.format(extra=a.prompt, diff=diff)
 
     out = a.out or tempfile.mkdtemp(prefix="forge-review-")
     os.makedirs(out, exist_ok=True)
@@ -133,23 +212,31 @@ def main():
         tele_n = dict(tele, attempt=att)
         try:
             text, usage, model, route = RUNNERS[name](prompt, dict(rcfg[name], _tele=dict(tele_n, phase=a.phase)), env)
+            parsed = None if a.prompt_only else findings.parse_reply(text)
+            if parsed is None and not a.prompt_only:
+                ledger.log(a.phase, f"reviewer:{name}", route, model=model, usage=usage, prompt=prompt, output=text,
+                           outcome="error", reason="reply did not parse as findings JSON", **tele_n)
+                return name, "error", "reply did not parse as findings JSON; raw reply:\n" + text, None
             ledger.log(a.phase, f"reviewer:{name}", route, model=model, usage=usage, prompt=prompt, output=text,
                        outcome="pass", reason=f"{round(time.time() - t0)}s", **tele_n)
-            return name, "ok", text
+            return name, "ok", text, parsed
         except Exception as e:  # noqa
             err = common.redact(e, 300)
             ledger.log(a.phase, f"reviewer:{name}", f"reviewer:{name}", model=rcfg[name].get("model"), usage=[{"in": 0, "out": 0, "exact": True}],
                        outcome="error", reason=err, **tele_n)
-            return name, "error", err
+            return name, "error", err, None
 
     with cf.ThreadPoolExecutor(len(chosen)) as ex:
         results = list(ex.map(one, chosen))
-    for name, status, text in results:
+    for name, status, text, _ in results:
         with open(os.path.join(out, f"{name}.md"), "w") as f:
             f.write(text)
         print(f"\n===== {name} [{status}] =====\n{text}")
     print(f"\nreviews saved in {out}", file=sys.stderr)
-    sys.exit(0 if any(s == "ok" for _, s, _ in results) else 1)
+    answered = [(name, parsed) for name, status, _, parsed in results if status == "ok" and parsed is not None]
+    if answered and not a.prompt_only:
+        print(gate(out, answered, prior, fix_files if a.since else None, a.phase, tele))
+    sys.exit(0 if any(s == "ok" for _, s, _, _ in results) else 1)
 
 
 main()
