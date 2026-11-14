@@ -23,7 +23,7 @@ def main():
     ap.add_argument("--check", required=True, help="shell command, run in the worktree, that exits 0 when the Task's tests pass")
     ap.add_argument("--base", default="main")
     ap.add_argument("--scope")
-    ap.add_argument("--max-turns", type=int, default=40)
+    ap.add_argument("--max-turns", type=int, help="default: bin/build's (40 for Tier 4, 80 for the Tier 2 takeover)")
     ap.add_argument("--project")
     ap.add_argument("--task")
     ap.add_argument("--phase", choices=["build", "fix"])
@@ -46,7 +46,7 @@ def main():
     if not secrets.get("ZAI_API_TOKEN"):
         sys.exit("FAIL: ZAI_API_TOKEN not set; Tier 4 builds and judges on the Z.ai route")
     model = ralph.judge_model(cfg)
-    passthru = ["--max-turns", str(a.max_turns), *(["--scope", a.scope] if a.scope else []),
+    passthru = [*(["--max-turns", str(a.max_turns)] if a.max_turns else []), *(["--scope", a.scope] if a.scope else []),
                 "--project", project, "--task", task, "--phase", phase, "--attempt", str(attempt)]
 
     def run_build(tier, prompt, env):

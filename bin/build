@@ -2,10 +2,16 @@
 """forge builder launcher.
 
 usage: build --tier {1,2,3,4} --worktree DIR (--prompt TEXT | --prompt-file FILE)
-             [--tool opencode|command-code|glm] [--model M] [--max-turns N] [--scope GLOBS] [--dry]
+             [--tool opencode|command-code|glm] [--model M] [--max-turns N] [--check CMD] [--scope GLOBS] [--dry]
              [--project P --task T --phase build|fix]   # telemetry ledger; default from bin/telemetry start
 --dry prints the exact command, working directory and env variable NAMES (never values).
 Runs the builder non-interactively inside DIR. Secrets are passed by environment only.
+--max-turns defaults to 80 on Tier 2 (roles.build.tier2.max_turns) and 40 elsewhere.
+--check CMD (run in the worktree with bash -lc, exit 0 = the Task's tests pass) decides the outcome: green means pass whatever the
+builder's exit code was; red after a clean exit means fail ("check failed", exit 1).
+A run cut off at the turn limit is not a failure. Check green: pass. Otherwise the same session is resumed (claude --resume) up to
+roles.build.max_resumes times (default 1; never under bin/ralph). Each cut-off segment is logged `resumed`; all segments share one attempt.
+Still cut off: exit 76 = incomplete, the work is in the worktree (not broken). 75 = infra (quota, auth). Tier 3 never resumes.
 Refuses a 4th fix round for a Task and any run before docs/forge/<task>.md is on the pushed branch (forgelib/gates.py).
 Appends the Task note's `skills:` (at most 3, 6,000 words) to the prompt and prints one `skills:` line each to stderr (forgelib/skills.py);
 a skill that is unknown or fails its hash check refuses the run. Ad-hoc runs get none.
@@ -65,8 +71,56 @@ def relay_claude(line):
                 out.append(f"· {c.get('name')}")
         return "\n".join(out) + "\n" if out else None
     if o.get("type") == "result" and o.get("is_error"):
+        if o.get("subtype") == "error_max_turns":
+            return f"turn limit reached after {o.get('num_turns')} turns\n"
         return f"error: {str(o.get('result'))[:300]}\n"
     return None
+
+
+RESUME_PROMPT = "Continue. Do not redo finished work. Finish only what remains of the original task, then stop."
+TURN_LIMIT_EXIT = 76
+
+
+def claude_result(raw_lines):
+    """subtype, is_error, session_id, num_turns from the last `result` line of a stream-json run;
+    a result line without a session id falls back to the first `system` line's."""
+    result, sid = None, None
+    for line in raw_lines:
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        if o.get("type") == "system" and sid is None:
+            sid = o.get("session_id")
+        elif o.get("type") == "result":
+            result = o
+    r = result or {}
+    return {"subtype": r.get("subtype"), "is_error": r.get("is_error"),
+            "session_id": r.get("session_id") or sid, "num_turns": r.get("num_turns")}
+
+
+def run_check(check, wt):
+    """True when the Task's test command exits 0 in the worktree."""
+    try:
+        return subprocess.run(["bash", "-lc", check], cwd=wt, capture_output=True, text=True, timeout=1800).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def settle(rc, res, check_ok):
+    """(kind, reason, exit code) for a finished builder run. kind: pass, fail, or resume (cut off at the turn limit and not yet green).
+    check_ok is None when no --check was given. The Task's tests, when given, decide; the builder's exit code does not."""
+    cut = res.get("subtype") == "error_max_turns"
+    if rc == 0 and not cut:
+        return ("fail", "check failed", 1) if check_ok is False else ("pass", "", 0)
+    if check_ok:
+        return "pass", ("turn limit; check green" if cut else f"exit {rc}; check green"), 0
+    if cut:
+        n = res.get("num_turns")
+        return "resume", "turn limit" + (f" ({n} turns)" if n else ""), TURN_LIMIT_EXIT
+    return "fail", f"exit {rc}", rc
 
 
 def run_watched(cmd, wt, env, start_silence=30, overall=1800, relay=None, raw=None, infra_only=None):
@@ -207,7 +261,8 @@ def main():
     ap.add_argument("--prompt-file")
     ap.add_argument("--tool")
     ap.add_argument("--model")
-    ap.add_argument("--max-turns", type=int, default=40)
+    ap.add_argument("--max-turns", type=int, default=None, help="default 80 on Tier 2 (roles.build.tier2.max_turns), 40 elsewhere")
+    ap.add_argument("--check", help="shell command, run in the worktree, that exits 0 when the Task's tests pass; it decides the outcome")
     ap.add_argument("--scope", help="comma-separated path globs the Task may change (required for command-code)")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--project")
@@ -227,6 +282,8 @@ def main():
         sys.exit(why)
     tele = dict(project=tproject, task=ttask, attempt=attempt)
     passthru = ["--project", tproject, "--task", ttask, "--phase", tphase, "--attempt", str(attempt)]
+    if a.check:
+        passthru += ["--check", a.check]
     prompt = a.prompt if a.prompt is not None else open(a.prompt_file).read()
     if not a.skills_done and not gates.adhoc(tproject, ttask):
         prompt = with_skills(prompt, a.worktree, tproject, ttask)
@@ -246,6 +303,9 @@ def main():
         if tool == "glm":
             a.tier = 2
         print(f"tier3 tool: {tool}", file=sys.stderr)
+
+    if a.max_turns is None:
+        a.max_turns = int(cfg["roles"]["build"]["tier2"].get("max_turns", 80)) if a.tier == 2 else 40
 
     if a.tier == 1:
         for k in STRIP:
@@ -373,8 +433,9 @@ def main():
             print("tier3 command-code infra failure; falling through to glm", file=sys.stderr)
             os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--tier", "3", "--tool", "glm",
                      "--worktree", wt, "--prompt", prompt, "--max-turns", str(a.max_turns), *passthru])
-        record("pass" if r.returncode == 0 else "fail", "" if r.returncode == 0 else f"exit {r.returncode}", r.stdout)
-        sys.exit(r.returncode)
+        kind, reason, code = settle(r.returncode, {}, run_check(a.check, wt) if a.check else None)
+        record(kind, reason, r.stdout)
+        sys.exit(code)
     if a.dry:
         printable = [("<PROMPT>" if x == prompt else x) for x in cmd]
         print("cwd:", os.path.abspath(a.worktree))
@@ -396,13 +457,30 @@ def main():
                          "--worktree", wt, "--prompt", prompt, "--max-turns", str(a.max_turns), *scope, *passthru])
             record("error", f"opencode infra: {why}", "".join(raw))
             sys.exit(75)
-        record("pass" if rc == 0 else "fail", "" if rc == 0 else f"exit {rc}", "".join(raw))
-        sys.exit(rc)
-    rc, why = run_watched(cmd, wt, env, start_silence=120, relay=relay_claude, raw=raw, infra_only="error: ")
-    if why:
-        print(f"tier{a.tier} infra failure: {why}", file=sys.stderr)
-    record("pass" if rc == 0 and not why else "error" if why else "fail", why or ("" if rc == 0 else f"exit {rc}"), "".join(raw))
-    sys.exit(rc if not why else 75)
+        kind, reason, code = settle(rc, {}, run_check(a.check, wt) if a.check else None)
+        record(kind, reason, "".join(raw))
+        sys.exit(code)
+    max_resumes = 0 if os.environ.get("FORGE_RALPH") else int(cfg["roles"]["build"].get("max_resumes", 1))
+    resumes, first = 0, cmd
+    while True:
+        rc, why = run_watched(cmd, wt, env, start_silence=120, relay=relay_claude, raw=raw, infra_only="error: ")
+        if why:
+            print(f"tier{a.tier} infra failure: {why}", file=sys.stderr)
+            record("error", why, "".join(raw))
+            sys.exit(75)
+        res = claude_result(raw)
+        kind, reason, code = settle(rc, res, run_check(a.check, wt) if a.check else None)
+        if kind != "resume":
+            record(kind, reason, "".join(raw))
+            sys.exit(code)
+        if resumes >= max_resumes or not res["session_id"]:
+            record("fail", f"turn limit after {resumes} resumes", "".join(raw))
+            sys.exit(code)
+        record("resumed", reason, "".join(raw))
+        resumes += 1
+        print("resuming the session")
+        cmd = [*first[:2], RESUME_PROMPT, "--resume", res["session_id"], *first[3:]]
+        raw = []
 
 
 main()

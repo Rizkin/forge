@@ -1,4 +1,4 @@
-import os, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "bin")
@@ -125,6 +125,114 @@ class Tier4(unittest.TestCase):
         for s in ("ANTHROPIC_MODEL=glm-4.5-air", "CLAUDE_CODE_MAX_OUTPUT_TOKENS=32768", "CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072"):
             self.assertIn(s, r.stdout)
         self.assertIn("builder_family: zai", r.stderr)
+
+
+FAKE_GH = '#!/bin/sh\necho \'{"login":"t","id":1,"name":"t"}\'\n'
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["FAKE_DIR"]
+n = len(open(os.path.join(d, "calls.jsonl")).read().splitlines()) if os.path.exists(os.path.join(d, "calls.jsonl")) else 0
+with open(os.path.join(d, "calls.jsonl"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+plan = json.load(open(os.path.join(d, "plan.json")))
+step = plan[min(n, len(plan) - 1)]
+if step.get("touch"):
+    open(step["touch"], "w").write("x")
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-1"}))
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}}))
+res = {"cut": {"subtype": "error_max_turns", "is_error": True, "result": None, "session_id": "sess-1", "num_turns": 3},
+       "ok": {"subtype": "success", "is_error": False, "result": "done", "session_id": "sess-1", "num_turns": 2},
+       "fail": {"subtype": "error_during_execution", "is_error": True, "result": "boom", "session_id": "sess-1", "num_turns": 1}}[step["result"]]
+print(json.dumps({"type": "result", "usage": {"input_tokens": 10, "output_tokens": 5}, **res}))
+sys.exit(step.get("rc", 0))
+'''
+
+
+class TurnLimit(unittest.TestCase):
+    def run_build(self, task, plan, *extra, tier=1, env_extra=None, dry=False):
+        fake = tempfile.mkdtemp(dir=TMP)
+        for name, body in (("gh", FAKE_GH), ("claude", FAKE_CLAUDE)):
+            p = os.path.join(fake, name)
+            with open(p, "w") as f:
+                f.write(body)
+            os.chmod(p, 0o755)
+        with open(os.path.join(fake, "plan.json"), "w") as f:
+            json.dump(plan, f)
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, **(env_extra or {}))
+        wt = repo(task)
+        r = subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", str(tier), "--worktree", wt, "--prompt", "do it",
+                            "--project", "bp", "--task", task, *(["--dry"] if dry else []), *extra],
+                           capture_output=True, text=True, env=env, timeout=90, cwd=wt)
+        calls = []
+        if os.path.exists(os.path.join(fake, "calls.jsonl")):
+            calls = [json.loads(l) for l in open(os.path.join(fake, "calls.jsonl")).read().splitlines()]
+        rows = [l for l in ledger.read("bp", task) if str(l.get("role", "")).startswith("builder")]
+        return r, calls, rows
+
+    def test_turn_limit_then_success_on_resume(self):
+        r, calls, rows = self.run_build("T-r1", [{"result": "cut", "rc": 1}, {"result": "ok"}])
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--resume", calls[0])
+        self.assertEqual(calls[1][calls[1].index("--resume") + 1], "sess-1")
+        self.assertTrue(calls[1][calls[1].index("-p") + 1].startswith("Continue."))
+        self.assertEqual([x["outcome"] for x in rows], ["resumed", "pass"])
+        self.assertEqual(len({x["attempt"] for x in rows}), 1)
+        self.assertTrue(rows[0]["reason"].startswith("turn limit"))
+        self.assertIn("turn limit reached after 3 turns", r.stdout)
+        self.assertIn("resuming the session", r.stdout)
+
+    def test_turn_limit_with_green_check_passes_without_resume(self):
+        r, calls, rows = self.run_build("T-r2", [{"result": "cut", "rc": 1, "touch": "done.txt"}, {"result": "ok"}],
+                                        "--check", "test -f done.txt")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([(x["outcome"], x["reason"]) for x in rows], [("pass", "turn limit; check green")])
+
+    def test_turn_limit_twice_exits_76(self):
+        r, calls, rows = self.run_build("T-r3", [{"result": "cut", "rc": 1}])
+        self.assertEqual(r.returncode, 76, r.stderr + r.stdout)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([x["outcome"] for x in rows], ["resumed", "fail"])
+        self.assertTrue(rows[-1]["reason"].startswith("turn limit"))
+        self.assertEqual(len({x["attempt"] for x in rows}), 1)
+
+    def test_ralph_never_resumes(self):
+        r, calls, rows = self.run_build("T-r4", [{"result": "cut", "rc": 1}, {"result": "ok"}], env_extra={"FORGE_RALPH": "1"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(r.returncode, 76)
+        self.assertEqual([x["outcome"] for x in rows], ["fail"])
+        self.assertTrue(rows[0]["reason"].startswith("turn limit"))
+
+    def test_clean_exit_with_failing_check_fails(self):
+        r, calls, rows = self.run_build("T-r5", [{"result": "ok"}], "--check", "false")
+        self.assertEqual(r.returncode, 1, r.stderr + r.stdout)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([(x["outcome"], x["reason"]) for x in rows], [("fail", "check failed")])
+
+    def test_other_error_with_green_check_passes(self):
+        r, calls, rows = self.run_build("T-r6", [{"result": "fail", "rc": 7}], "--check", "true")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual([(x["outcome"], x["reason"]) for x in rows], [("pass", "exit 7; check green")])
+
+    def test_other_error_without_check_still_fails_with_its_code(self):
+        r, calls, rows = self.run_build("T-r7", [{"result": "fail", "rc": 7}])
+        self.assertEqual(r.returncode, 7)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([(x["outcome"], x["reason"]) for x in rows], [("fail", "exit 7")])
+
+    def test_default_turns_are_40_outside_tier2(self):
+        r, _, _ = self.run_build("T-r8", [{"result": "ok"}], dry=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--max-turns 40", r.stdout)
+
+    @unittest.skipUnless(common.load_secrets().get("ZAI_API_TOKEN"), "needs ZAI_API_TOKEN for the dry route")
+    def test_tier2_default_is_80_turns_and_an_explicit_value_wins(self):
+        r, _, _ = self.run_build("T-r9", [{"result": "ok"}], tier=2, dry=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--max-turns 80", r.stdout)
+        r, _, _ = self.run_build("T-r10", [{"result": "ok"}], "--max-turns", "3", tier=2, dry=True)
+        self.assertIn("--max-turns 3 ", r.stdout)
 
 
 if __name__ == "__main__":

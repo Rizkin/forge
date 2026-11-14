@@ -3,7 +3,7 @@ import json, math, os, re
 from . import common, prices
 
 PHASES = ("orchestrator", "build", "review", "verify", "fix", "lessons", "checks")
-OUTCOMES = ("pass", "fail", "error", "fallthrough")
+OUTCOMES = ("pass", "fail", "error", "fallthrough", "resumed")
 
 
 def context(project=None, task=None, phase=None):

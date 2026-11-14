@@ -8,7 +8,7 @@ Routing is by provider, not alias. Definitions live in `~/.config/forge/config.t
 | Status checks, vault note writing | Haiku 5.5 subagents (fence in each brief) |
 | Main session | whatever `/model` selects |
 | Build Tier 1 (hardest) | Sonnet via `claude -p`, Anthropic subscription login. Strip `ANTHROPIC_*` and Z.ai vars. Never an API key. |
-| Build Tier 2 | GLM (`served_model`, glm-5.3): a separate Claude Code process pointed at Z.ai, own config dir and worktree. It reports Claude model names and costs; telemetry ignores those and uses `served_model`. |
+| Build Tier 2 | GLM (`served_model`, glm-5.3): a separate Claude Code process pointed at Z.ai, own config dir and worktree. It reports Claude model names and costs; telemetry ignores those and uses `served_model`. Up to 80 turns (`roles.build.tier2.max_turns`); resumed once at the limit. |
 | Build Tier 3 | first verified of opencode, Command Code, GLM; per-Task override via `tier3_tool:` in the Task note |
 | Skills in briefs | Builders (every tier, and each `bin/ralph` iteration) get the Task's `skills:` appended to the brief by `bin/build`; the Opus verifier gets `verify_skills:`; outside reviewers get none. Source: the verified local copy (`bin/skills sync`), never a live fetch. |
 | Build Tier 4 (easiest) | glm-4.5-air (`roles.build.tier4.model`) on the Tier 2 route, only through `bin/ralph` (below). Context 131072, output capped at 32768. Builder family zai. |
