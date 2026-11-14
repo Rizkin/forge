@@ -290,6 +290,20 @@ class TurnLimit(unittest.TestCase):
         r, _, _ = self.run_build("T-r10", [{"result": "ok"}], "--max-turns", "3", tier=2, dry=True)
         self.assertIn("--max-turns 3 ", r.stdout)
 
+    def test_builder_cannot_launch_another_agent_cli(self):
+        """A builder that starts opencode, codex, kimi... runs outside the lane caps, the usage ledger and review."""
+        _, calls, _ = self.run_build("T-guard", [{"result": "ok"}])
+        argv = calls[0]
+        denied = argv[argv.index("--disallowedTools") + 1:]
+        clis = ["opencode", "cmd", "command-code", "codex", "claude", "claude-zai", "kimi", "pi"]
+        for cli in clis:
+            for launcher in ("", "uv run ", "npx ", "bunx ", "bun x ", "uvx "):
+                self.assertIn(f"Bash({launcher}{cli}:*)", denied)
+            # a full path (~/.nvm/versions/node/*/bin/<cli>) is matched by a leading wildcard: Bash rules take `*` anywhere
+            self.assertIn(f"Bash(*/{cli}:*)", denied)
+            self.assertIn(f"Bash(*/{cli})", denied)
+        self.assertIn("Bash(git push:*)", denied)
+
 
 if __name__ == "__main__":
     unittest.main()

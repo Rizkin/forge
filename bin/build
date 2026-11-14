@@ -30,8 +30,14 @@ ALLOWED = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git status:*)", "Bash(
            "Bash(git commit:*)", "Bash(git log:*)", "Bash(ls:*)", "Bash(npm:*)", "Bash(pnpm:*)", "Bash(bun:*)",
            "Bash(node:*)", "Bash(pytest:*)", "Bash(python3:*)", "Bash(python:*)", "Bash(uv run:*)", "Bash(cargo test:*)",
            "Bash(go test:*)", "Bash(npx jest:*)", "Bash(npx vitest:*)", "Bash(make:*)"]
+AGENT_CLIS = ["opencode", "cmd", "command-code", "codex", "claude", "claude-zai", "kimi", "pi"]
+LAUNCHERS = ["", "uv run ", "npx ", "bunx ", "bun x ", "uvx "]
+# A builder must never start another agent: it would run outside the lane caps, the usage ledger and review. Bash rules take `*`
+# anywhere, so `*/<cli>` also covers a full path such as ~/.nvm/versions/node/<v>/bin/<cli>. `bash -c '<cli>'` is not covered
+# (Claude Code deny rules are not a security boundary); the builder brief says it too (stages/4-build.md).
+NO_AGENTS = [f"Bash({l}{c}:*)" for c in AGENT_CLIS for l in LAUNCHERS] + [f"Bash(*/{c}{s})" for c in AGENT_CLIS for s in (":*", "")]
 DENIED = ["Read(**/.env)", "Read(**/.env.*)", "Edit(**/.env)", "Edit(**/.env.*)",
-          "Bash(git push:*)", "Bash(rm -rf:*)", "Bash(gh:*)"]
+          "Bash(git push:*)", "Bash(rm -rf:*)", "Bash(gh:*)", *NO_AGENTS]
 
 
 load_env = common.load_env

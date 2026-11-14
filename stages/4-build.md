@@ -17,6 +17,7 @@ One Task per session. Start cold from the Task note (`reference/vault.md`).
 - Comments: `reference/comments.md`.
 - Throughput check before starting: blocking first steps, independent workstreams, shared mutable state, smallest safe decomposition.
 - Never read or send `.env` or secrets. Stay in the worktree. Commit small, message states why.
+- Never launch another agent CLI or model (opencode, codex, claude, kimi, cmd, command-code, pi, directly or through `uv run`, `npx`, `bunx`, `bash -c`): it would run outside the lane caps, the usage ledger and review. Do the work yourself.
 - Done = acceptance criteria met, tests green, diff self-reviewed against `reference/red-flags.md`.
 
 ## Finish
