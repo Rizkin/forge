@@ -22,6 +22,9 @@ Symlinks: `~/.claude/skills/forge-setup` → `forge/commands/forge-setup`, and l
 ## Models
 Judgment: Opus. Status and vault writes: Haiku subagents. Build tiers: 1 Sonnet via `claude -p` (subscription login), 2 GLM through a separate Claude Code process on Z.ai, 3 opencode (Go) → Command Code (bubblewrap-sandboxed `--yolo`) → GLM. Reviewers: families other than the session's and the builder's, N=3 by default (`bin/review`). Details: `reference/tiers.md`.
 
+## Task runner (opt-in)
+`bin/runner run --worktree DIR --project P --task T --brief FILE --check CMD --tier N` walks one Task through build, check, review, fix and verify with scripts instead of a session: `bin/build`, the check, `bin/review` (a delta re-review after each fix), `bin/build --phase fix`, then `claude -p` with tools off as verifier (`roles.judgment`, or `--verify haiku|none`). Exit codes and parsed JSON pick the next step; no model does. State is saved at every step in `~/.local/state/forge/runner/<project>/<task>/state.json`, so a runner killed mid-step (`kill -9`) resumes there with `bin/runner resume --project P --task T`, after killing the subprocess it left behind. The check must be able to run before any builder spend (a missing test tool is a stop, not a fix round). One runner per Task (a lock). `Ready` means the branch passed; the PR, CI, merge and Task note stay with stages 5 and 6, and stages 4 and 5 do not call it yet. Spans go to `trace.jsonl` beside the state (node names, exit codes, seconds; no content). Stdlib only: `bin/forgelib/runner.py`, tests in `tests/test_runner.py`.
+
 ## Config and secrets
 - Config: `~/.config/forge/config.toml` (no secrets).
 - Secrets: `~/.config/forge/secrets.env`, mode 600, `NAME=value` lines, sourced by your shell. forge reads names only, never prints, logs or writes values, and never sends `.env` or secrets files to a provider (secret scan is always on).
