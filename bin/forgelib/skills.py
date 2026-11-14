@@ -225,18 +225,33 @@ def _list_field(lines, i, val):
     return [] if val in ("null", "~") else [unq(val)]
 
 
-def task_fields(cfg, project, task):
-    """roles, skills and verify_skills from the Task note's frontmatter (inline or block lists). No note or field: empty lists."""
-    out = {f: [] for f in FIELDS}
+def _frontmatter(cfg, project, task):
+    """The Task note's frontmatter lines, or None when there is no note or no frontmatter."""
     note = render.note_path(cfg, project, task)
     if not note:
-        return out
+        return None
     with open(note, encoding="utf-8", errors="replace", newline="") as f:
         text = f.read()
     m = re.match(r"﻿?---\r?\n(.*?)\r?\n---(?:\r?\n|$)", text, re.S)
-    if not m:
+    return m.group(1).splitlines() if m else None
+
+
+def task_scalar(cfg, project, task, name, default=""):
+    """One scalar frontmatter value (quotes and a trailing ` # comment` removed). No note or field: `default`."""
+    for l in _frontmatter(cfg, project, task) or []:
+        h = re.match(rf"^{re.escape(name)}\s*:\s*(.*?)\s*$", l)
+        if h:
+            v = re.sub(r"\s+#.*$", "", h.group(1)).strip()
+            return re.sub(r"""^(["'])(.*)\1$""", r"\2", v) or default
+    return default
+
+
+def task_fields(cfg, project, task):
+    """roles, skills and verify_skills from the Task note's frontmatter (inline or block lists). No note or field: empty lists."""
+    out = {f: [] for f in FIELDS}
+    lines = _frontmatter(cfg, project, task)
+    if lines is None:
         return out
-    lines = m.group(1).splitlines()
     for i, l in enumerate(lines):
         h = re.match(r"^(roles|skills|verify_skills)\s*:\s*(.*?)\s*$", l)
         if h:

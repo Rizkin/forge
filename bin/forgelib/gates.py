@@ -1,7 +1,22 @@
 """What every builder run must satisfy before it starts: the fix-round cap and the pushed Task doc."""
 import os, subprocess
+from . import common, skills
 
-MAX_FIX_ROUNDS = 3
+FIX_ROUNDS = {"production": 3, "spike": 1}
+
+
+def max_fix_rounds(work_class):
+    """3 for a production Task (the default), 1 for a spike."""
+    return FIX_ROUNDS.get(work_class, FIX_ROUNDS["production"])
+
+
+def work_class(project, task):
+    """The Task note's `work_class:` (production or spike). A note that cannot be read, or an unknown value, means production."""
+    try:
+        got = skills.task_scalar(common.load_cfg(), project, task, "work_class", "production").lower()
+    except Exception:
+        return "production"
+    return got if got in FIX_ROUNDS else "production"
 
 
 def task_doc(task):
@@ -25,8 +40,9 @@ def refusal(wt, project, task, phase, attempt):
     """The reason this builder run may not start, or None. Ad-hoc runs (no Task) are exempt."""
     if adhoc(project, task):
         return None
-    if phase == "fix" and attempt > MAX_FIX_ROUNDS:
-        return (f"FAIL: fix-round cap: {project}/{task} has used {attempt - 1} fix rounds (cap {MAX_FIX_ROUNDS}). Rebuild nothing. "
+    cls = work_class(project, task) if phase == "fix" else "production"
+    if phase == "fix" and attempt > max_fix_rounds(cls):
+        return (f"FAIL: fix-round cap: {project}/{task} ({cls}) has used {attempt - 1} fix rounds (cap {max_fix_rounds(cls)}). Rebuild nothing. "
                 "Run the verifier on the current head (stages/5-validate.md). PASS or PASS+NOTES with green CI: merge and "
                 "list the leftover findings under '## Follow-ups' in the Task note. Verifier FAIL or a real CI failure: "
                 "hard stop. Set status: blocked, blocked_reason: \"HARD: <one line>\", report to the user.")

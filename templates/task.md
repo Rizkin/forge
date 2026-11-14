@@ -3,6 +3,7 @@ type: task
 status: todo
 stage: 4
 tier: 2
+work_class: production
 story: "[[Story-SLUG]]"
 epic: "[[Epic-SLUG]]"
 project: PROJECT

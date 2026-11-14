@@ -25,6 +25,7 @@ type: task | story | epic | decision
 status: todo | doing | blocked | done
 stage: 1-6
 tier: 1-4
+work_class: production | spike   # absent = production; spike = the output is a decision: no reviewers, 1 fix round (stages/5-validate.md)
 story: "[[Story-slug]]"
 epic: "[[Epic-slug]]"
 project: <name>

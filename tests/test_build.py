@@ -127,6 +127,62 @@ class Tier4(unittest.TestCase):
         self.assertIn("builder_family: zai", r.stderr)
 
 
+class WorkClass(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=TMP)
+        self.vault = os.path.join(self.root, "vault")
+        os.makedirs(os.path.join(self.vault, "Forge", "bp"))
+        self.config = os.path.join(self.root, "config.toml")
+        with open(self.config, "w") as f:
+            f.write('[vault]\npath = "%s"\nforge_dir = "Forge"\n' % self.vault)
+        self.env = dict(os.environ, FORGE_CONFIG=self.config)
+
+    def note(self, task, front):
+        with open(os.path.join(self.vault, "Forge", "bp", task + ".md"), "w") as f:
+            f.write("---\ntype: task\n%s---\nbody\n" % front)
+
+    def fix(self, task, used, env=None):
+        fix_rounds(task, used)
+        return build(repo(task), task, "--phase", "fix", tier=1, env=env or self.env)
+
+    def test_spike_refuses_the_second_fix_round(self):
+        self.note("T-sp", "work_class: spike\n")
+        r = self.fix("T-sp", 1)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("fix-round cap", r.stderr)
+        self.assertIn("spike", r.stderr)
+        self.assertIn("cap 1", r.stderr)
+
+    def test_spike_allows_its_first_fix_round(self):
+        self.note("T-sp0", "work_class: spike\n")
+        self.assertNotIn("fix-round cap", self.fix("T-sp0", 0).stderr)
+
+    def test_quotes_and_a_trailing_comment_are_ignored(self):
+        self.note("T-spq", 'work_class: "spike"  # decision only\n')
+        self.assertIn("fix-round cap", self.fix("T-spq", 1).stderr)
+
+    def test_no_field_means_production_and_refuses_the_fourth(self):
+        self.note("T-pr", "status: todo\n")
+        r = self.fix("T-pr", 3)
+        self.assertIn("fix-round cap", r.stderr)
+        self.assertIn("production", r.stderr)
+        self.assertIn("cap 3", r.stderr)
+
+    def test_production_allows_a_second_fix_round(self):
+        self.note("T-pr2", "work_class: production\n")
+        self.assertNotIn("fix-round cap", self.fix("T-pr2", 1).stderr)
+
+    def test_an_unreadable_vault_behaves_as_production(self):
+        with open(self.config, "w") as f:
+            f.write("[roles]\n")
+        self.assertNotIn("fix-round cap", self.fix("T-nv", 1).stderr)
+        self.assertIn("fix-round cap", self.fix("T-nv2", 3).stderr)
+
+    def test_max_fix_rounds(self):
+        from forgelib import gates
+        self.assertEqual((gates.max_fix_rounds("production"), gates.max_fix_rounds("spike"), gates.max_fix_rounds("odd"), gates.max_fix_rounds(None)), (3, 1, 3, 3))
+
+
 FAKE_GH = '#!/bin/sh\necho \'{"login":"t","id":1,"name":"t"}\'\n'
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, sys
