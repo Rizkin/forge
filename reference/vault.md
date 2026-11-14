@@ -42,6 +42,10 @@ cost_usd: 0          # API-equivalent USD at OpenRouter list prices, not your bi
 attempts: 0          # builder runs (a fallthrough chain is one attempt)
 fix_rounds: 0
 fallthroughs: 0
+turn_limit_stops: 0  # builder runs cut off at the turn limit (reason starts with "turn limit")
+resumes: 0           # of those, resumed in the same session; a resume never adds a fix round
+review_rounds: 0     # distinct reviewer attempts (one per bin/review run)
+idle_min: 0          # ESTIMATE of minutes nobody worked: gaps over 20 min between ledger rows, minus 20 each. Rows are written when a step ends and the longest builder run seen was 14 minutes, so a long run can read as idle
 spend_warning: false # cost_usd > [telemetry].spend_warn_usd; board shows ⚠ $x. Never pauses work.
 ```
 A Task body must work as a cold start: parent Story and Epic, acceptance criteria, `blocked_by`, test seam, tier with reason.

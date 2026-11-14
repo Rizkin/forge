@@ -4,7 +4,9 @@ from . import common, ledger, prices, transcript
 
 BEGIN = "<!-- forge:telemetry (written by bin/telemetry; edits here are overwritten) -->"
 END = "<!-- /forge:telemetry -->"
-FIELDS = ("tokens_total", "cost_usd", "attempts", "fix_rounds", "fallthroughs", "spend_warning")
+FIELDS = ("tokens_total", "cost_usd", "attempts", "fix_rounds", "fallthroughs", "spend_warning",
+          "turn_limit_stops", "resumes", "review_rounds", "idle_min")
+IDLE_GAP_MIN = 20
 
 
 def meta_path(project, task):
@@ -53,8 +55,22 @@ def summary(cfg, calls, events):
     tokens = sum(c.get("in", 0) + c.get("out", 0) + c.get("cache_read", 0) + c.get("cache_write", 0) for c in calls)
     cost = sum(c.get("cost_usd") or 0 for c in calls)
     warn = cost > float(cfg.get("telemetry", {}).get("spend_warn_usd", 0.50))
+    once = lambda rows: {(c.get("ts"), c.get("phase"), c.get("attempt"), c.get("role"), c.get("outcome"), c.get("reason")) for c in rows}
+    stops = once(c for c in builder if str(c.get("reason", "")).startswith("turn limit"))
+    resumes = once(c for c in builder if c.get("outcome") == "resumed")
+    review_rounds = {c.get("attempt") for c in calls if str(c.get("role", "")).startswith("reviewer:")}
     return {"tokens_total": tokens, "cost_usd": round(cost, 2) if cost >= 0.01 else round(cost, 4),
-            "attempts": attempts, "fix_rounds": fix_rounds, "fallthroughs": fallthroughs, "spend_warning": warn}
+            "attempts": attempts, "fix_rounds": fix_rounds, "fallthroughs": fallthroughs, "spend_warning": warn,
+            "turn_limit_stops": len(stops), "resumes": len(resumes), "review_rounds": len(review_rounds),
+            "idle_min": idle_minutes(calls, events)}
+
+
+def idle_minutes(calls, events):
+    """Estimated minutes nobody was working: for ledger rows more than IDLE_GAP_MIN apart, the sum of (gap - IDLE_GAP_MIN), rounded.
+    An estimate: a row is written when its step ends, and the longest builder run seen was 14 minutes."""
+    stamps = sorted(t for t in (common.parse_iso(r.get("ts")) for r in [*calls, *events] if r.get("ts")) if t)
+    gaps = [(b - a).total_seconds() / 60 for a, b in zip(stamps, stamps[1:])]
+    return round(sum(g - IDLE_GAP_MIN for g in gaps if g > IDLE_GAP_MIN))
 
 
 def _n(v, exact):

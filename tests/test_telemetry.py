@@ -162,6 +162,34 @@ class Summary(unittest.TestCase):
         self.assertEqual((s["tokens_total"], s["attempts"], s["fix_rounds"], s["fallthroughs"]), (320, 2, 1, 1))
         self.assertEqual((s["cost_usd"], s["spend_warning"]), (0.55, True))
 
+    def test_turn_limit_resume_review_and_idle_fields(self):
+        b = lambda ts, outcome, reason, attempt=1, phase="build": {
+            "ts": ts, "role": "builder:tier2", "phase": phase, "attempt": attempt, "outcome": outcome, "reason": reason, "in": 1, "out": 1}
+        r = lambda ts, attempt, name="openai": {"ts": ts, "role": f"reviewer:{name}", "phase": "review", "attempt": attempt, "outcome": "pass", "in": 1, "out": 1}
+        calls = [
+            b("2026-11-14T10:00:00Z", "resumed", "turn limit (80 turns)"),
+            b("2026-11-14T10:10:00Z", "pass", ""),
+            r("2026-11-14T10:12:00Z", 1), r("2026-11-14T10:12:00Z", 1, "kimi"),
+            b("2026-11-14T10:50:00Z", "fail", "turn limit after 1 resumes", attempt=1, phase="fix"),
+            b("2026-11-14T10:55:00Z", "pass", "turn limit; check green", attempt=2, phase="fix"),
+            r("2026-11-14T11:20:00Z", 2),
+            {"role": "main-session", "phase": "orchestrator", "in": 5, "out": 5},
+        ]
+        events = [{"ts": "2026-11-14T11:21:00Z", "kind": "event", "phase": "review", "role": "findings", "outcome": "pass"}]
+        s = render.summary(CFG, calls, events)
+        self.assertEqual((s["turn_limit_stops"], s["resumes"], s["review_rounds"]), (3, 1, 2))
+        self.assertEqual(s["idle_min"], (38 - 20) + (25 - 20))
+
+    def test_a_multi_model_segment_counts_once(self):
+        row = {"ts": "2026-11-14T10:00:00Z", "role": "builder:tier1", "phase": "build", "attempt": 1, "outcome": "resumed", "reason": "turn limit", "in": 1, "out": 1}
+        s = render.summary(CFG, [dict(row, model="a"), dict(row, model="b")], [])
+        self.assertEqual((s["turn_limit_stops"], s["resumes"], s["idle_min"]), (1, 1, 0))
+
+    def test_new_fields_are_in_the_frontmatter_list(self):
+        for k in ("turn_limit_stops", "resumes", "review_rounds", "idle_min"):
+            self.assertIn(k, render.FIELDS)
+            self.assertIn(k, render.summary(CFG, [], []))
+
     def test_tiny_cost_keeps_precision(self):
         s = render.summary(CFG, [{"role": "x", "in": 1, "out": 1, "cost_usd": 0.00123}], [])
         self.assertEqual((s["cost_usd"], s["spend_warning"]), (0.0012, False))
