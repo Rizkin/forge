@@ -175,10 +175,11 @@ class Running(unittest.TestCase):
         self.state = fresh_state()
         self.rx = Receiver()
         self.addCleanup(self.rx.close)
+        self.ship = lambda *a, **k: obs.ship(*a, ship_running=True, **k)
 
     def test_an_unfinished_span_is_sent_as_running_with_a_distinct_id(self):
         write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0, attrs={"tier": 2})])
-        obs.ship(self.rx.url, now=400)
+        self.ship(self.rx.url, now=400)
         (s,) = self.rx.spans()
         self.assertEqual(s["name"], "step.build (running)")
         self.assertNotEqual(s["spanId"], "1" * 16)
@@ -188,10 +189,10 @@ class Running(unittest.TestCase):
 
     def test_the_finished_span_keeps_its_id_and_names_the_running_one_it_supersedes(self):
         write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0)])
-        obs.ship(self.rx.url, now=200)
+        self.ship(self.rx.url, now=200)
         running = self.rx.spans()[0]["spanId"]
         write_spool(self.state, [rec("end", "step.build", "1" * 16, 300.0, attrs={"outcome": "pass"})])
-        obs.ship(self.rx.url, now=310)
+        self.ship(self.rx.url, now=310)
         done = self.rx.spans()[-1]
         self.assertEqual((done["name"], done["spanId"]), ("step.build", "1" * 16))
         self.assertEqual((done["startTimeUnixNano"], done["endTimeUnixNano"]), ("100000000000", "300000000000"))
@@ -199,39 +200,149 @@ class Running(unittest.TestCase):
 
     def test_each_running_update_supersedes_the_last(self):
         write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0)])
-        obs.ship(self.rx.url, now=200)
-        obs.ship(self.rx.url, now=260)
+        self.ship(self.rx.url, now=200)
+        self.ship(self.rx.url, now=260)
         first, second = self.rx.spans()
         self.assertNotEqual(first["spanId"], second["spanId"])
         self.assertEqual(second["attrs"]["forge.supersedes"], first["spanId"])
 
     def test_running_updates_are_throttled(self):
         write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0)])
-        obs.ship(self.rx.url, now=200)
-        obs.ship(self.rx.url, now=205)
+        self.ship(self.rx.url, now=200)
+        self.ship(self.rx.url, now=205)
         self.assertEqual(len(self.rx.spans()), 1)
 
     def test_end_in_a_later_ship_than_its_start_still_pairs(self):
         write_spool(self.state, [rec("start", "a", "1" * 16, 1), rec("start", "b", "2" * 16, 2)])
-        obs.ship(self.rx.url, now=10)
+        self.ship(self.rx.url, now=10)
         write_spool(self.state, [rec("end", "b", "2" * 16, 20)])
-        obs.ship(self.rx.url, now=60)
+        self.ship(self.rx.url, now=60)
         self.assertEqual([s["name"] for s in self.rx.spans()], ["a (running)", "b (running)", "b", "a (running)"])
 
     def test_heartbeating_span_goes_stale_after_ten_minutes_without_one(self):
         write_spool(self.state, [rec("start", "model.call", "1" * 16, 100.0, attrs={"forge.hb": True}),
                                  rec("heartbeat", "model.call", "1" * 16, 160.0)])
-        obs.ship(self.rx.url, now=160 + 300)
+        self.ship(self.rx.url, now=160 + 300)
         fresh = self.rx.spans()[-1]
         self.assertNotIn("forge.stale", fresh["attrs"])
         self.assertEqual(fresh["endTimeUnixNano"], "160000000000")
-        obs.ship(self.rx.url, now=160 + 601)
+        self.ship(self.rx.url, now=160 + 601)
         self.assertEqual(self.rx.spans()[-1]["attrs"]["forge.stale"], True)
 
     def test_a_container_span_that_never_heartbeats_is_not_stale(self):
         write_spool(self.state, [rec("start", "task", "1" * 16, 100.0)])
-        obs.ship(self.rx.url, now=100 + 3 * 3600)
+        self.ship(self.rx.url, now=100 + 3 * 3600)
         self.assertNotIn("forge.stale", self.rx.spans()[0]["attrs"])
+
+
+def cfg_file(text):
+    p = os.path.join(TMP, f"cfg-{time.time_ns()}.toml")
+    with open(p, "w") as f:
+        f.write(text)
+    return p
+
+
+class ShipRunningSwitch(unittest.TestCase):
+    """[obs].ship_running: off by default, so a trace store never collects superseded running copies."""
+
+    def setUp(self):
+        self.state = fresh_state()
+        self.rx = Receiver()
+        self.addCleanup(self.rx.close)
+        self.old_cfg = common.CFG
+        self.addCleanup(setattr, common, "CFG", self.old_cfg)
+
+    def test_off_by_default_no_running_names_are_sent(self):
+        common.CFG = cfg_file("[obs]\n")
+        write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0), rec("start", "model.call", "2" * 16, 100.0),
+                                 rec("end", "model.call", "2" * 16, 150.0, attrs={"outcome": "pass"})])
+        out = obs.ship(self.rx.url, now=400)
+        names = [s["name"] for s in self.rx.spans()]
+        self.assertEqual(names, ["model.call"])
+        self.assertEqual(out["sent"], 1)
+
+    def test_off_by_default_even_with_no_config_file(self):
+        common.CFG = os.path.join(TMP, "does-not-exist.toml")
+        write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0)])
+        obs.ship(self.rx.url, now=400)
+        self.assertEqual(self.rx.spans(), [])
+
+    def test_config_true_sends_running_copies(self):
+        common.CFG = cfg_file("[obs]\nship_running = true\n")
+        write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0)])
+        obs.ship(self.rx.url, now=400)
+        self.assertEqual([s["name"] for s in self.rx.spans()], ["step.build (running)"])
+
+    def test_argument_overrides_config(self):
+        common.CFG = cfg_file("[obs]\nship_running = true\n")
+        write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0)])
+        obs.ship(self.rx.url, now=400, ship_running=False)
+        self.assertEqual(self.rx.spans(), [])
+
+    def test_finished_span_after_unshipped_running_has_no_supersedes_and_pairs(self):
+        common.CFG = cfg_file("[obs]\n")
+        write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0)])
+        obs.ship(self.rx.url, now=200)
+        write_spool(self.state, [rec("end", "step.build", "1" * 16, 300.0, attrs={"outcome": "pass"})])
+        obs.ship(self.rx.url, now=310)
+        (done,) = self.rx.spans()
+        self.assertEqual((done["name"], done["spanId"]), ("step.build", "1" * 16))
+        self.assertNotIn("forge.supersedes", done["attrs"])
+
+    def test_running_state_still_counts_in_status(self):
+        common.CFG = cfg_file("[obs]\n")
+        write_spool(self.state, [rec("start", "step.build", "1" * 16, 100.0)])
+        obs.ship(self.rx.url, now=400)
+        self.assertEqual([r["name"] for r in obs.summary(now=400, url=None)["running"]], ["step.build"])
+
+
+class ErrorStatus(unittest.TestCase):
+    def setUp(self):
+        self.state = fresh_state()
+        self.rx = Receiver()
+        self.addCleanup(self.rx.close)
+
+    def codes(self):
+        return {s["name"]: s["status"]["code"] for s in self.rx.spans()}
+
+    def test_failure_points_are_errors(self):
+        write_spool(self.state, [rec("point", "call.failed", "1" * 16, 1), rec("point", "quota.limit_hit", "2" * 16, 2),
+                                 rec("point", "lane.state", "3" * 16, 3), rec("point", "gate.wait", "4" * 16, 4)])
+        obs.ship(self.rx.url, now=10)
+        self.assertEqual(self.codes(), {"call.failed": 2, "quota.limit_hit": 2, "lane.state": 1, "gate.wait": 1})
+
+    def test_a_span_with_error_class_is_an_error_whatever_its_outcome(self):
+        write_spool(self.state, [rec("start", "model.call", "1" * 16, 1), rec("end", "model.call", "1" * 16, 2, attrs={"error_class": "rate_limit", "outcome": "pass"})])
+        obs.ship(self.rx.url, now=10)
+        self.assertEqual(self.codes(), {"model.call": 2})
+
+    def test_each_failing_outcome_is_an_error_and_the_rest_are_not(self):
+        bad = ["fail", "error", "infra", "timeout", "killed"]
+        good = ["pass", "resumed", "fallthrough", "incomplete", "ready", "stopped", "done", "relaunched", "escalated", "hard", "skipped"]
+        recs_ = []
+        for i, o in enumerate(bad + good):
+            sid = f"{i:016x}"
+            recs_ += [rec("start", f"n.{o}", sid, 1), rec("end", f"n.{o}", sid, 2, attrs={"outcome": o})]
+        write_spool(self.state, recs_)
+        obs.ship(self.rx.url, now=10)
+        got = self.codes()
+        self.assertEqual({o: got[f"n.{o}"] for o in bad}, {o: 2 for o in bad})
+        self.assertEqual({o: got[f"n.{o}"] for o in good}, {o: 1 for o in good})
+
+    def test_a_clean_span_stays_ok(self):
+        write_spool(self.state, [rec("start", "step.check", "1" * 16, 1), rec("end", "step.check", "1" * 16, 2, attrs={"outcome": "pass", "exit_code": 0})])
+        obs.ship(self.rx.url, now=10)
+        self.assertEqual(self.codes(), {"step.check": 1})
+
+
+class BackfillAttr(unittest.TestCase):
+    def test_forge_backfill_is_an_allowed_numeric_attribute(self):
+        clean, dropped = events.sanitize({"forge.backfill": 1, "forge.nonsense": 1})
+        self.assertEqual(clean, {"forge.backfill": 1})
+        self.assertEqual(dropped, ["forge.nonsense"])
+
+    def test_forge_backfill_rejects_text(self):
+        self.assertEqual(events.sanitize({"forge.backfill": "yes"})[0], {})
 
 
 class Status(unittest.TestCase):

@@ -39,7 +39,10 @@ ok, and for shell tools the program name only. Tests scan every spool and every 
 endpoint: with the key unset it does nothing and moves no offset. Receiver down: exits 0, keeps the offset, sends next time. Offsets
 live in `events/.shipped.json`. Each script starts a detached ship at its end when a receiver is configured.
 
-A span still open goes out as `<name> (running)` under a distinct span id (at most every 30 s), each copy carrying
+Config `[obs] ship_running` (default `false`): with it false, no `(running)` copy is sent; the UI and `bin/obs status` read running
+state from the spool, and only finished spans and points ship. Status is ERROR (OTLP code 2) for the points `call.failed` and
+`quota.limit_hit`, any span with `error_class`, and any `outcome` in `fail, error, infra, timeout, killed`; everything else is OK.
+With `ship_running = true`, a span still open goes out as `<name> (running)` under a distinct span id (at most every 30 s), each copy carrying
 `forge.supersedes=<previous running id>`. The finished span goes out under its real id with `forge.supersedes` naming the last running
 copy, so receivers that replace by id and receivers that do not both end up with one finished span.
 A heartbeating span (`forge.hb`: the builder calls) with no heartbeat for 10 minutes is `forge.stale=true`. Builders write a heartbeat

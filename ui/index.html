@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge / Observe</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail">
+    <div class="logo"><i></i>FORGE</div>
+    <h2>Observe</h2>
+    <nav id="nav" aria-label="Screens"></nav>
+    <div class="railfoot"><strong>Read-only</strong><small>127.0.0.1 · nothing leaves this machine</small></div>
+  </aside>
+  <main class="workspace">
+    <header class="topbar">
+      <span class="mono crumb">Forge / <b id="crumb">Overview</b></span>
+      <div class="tools">
+        <label class="sr" for="project">Project</label>
+        <select id="project" aria-label="Project"></select>
+        <span class="mono hint" id="updated" role="status" aria-live="off">loading…</span>
+        <button class="tool" id="refresh" type="button">↻ Refresh</button>
+        <button class="tool" id="theme" type="button" aria-pressed="false">◧ Original</button>
+        <button class="tool" id="audio" type="button" aria-pressed="false">♪ Sound off</button>
+      </div>
+    </header>
+    <div class="content" id="view" tabindex="-1"></div>
+    <p id="notice" role="status" class="hint content"></p>
+  </main>
+</div>
+<dialog id="dlg" aria-labelledby="dlgTitle">
+  <div class="heading"><h2 id="dlgTitle"></h2><button type="button" class="sub" id="dlgClose" aria-label="Close">✕</button></div>
+  <pre id="dlgBody"></pre>
+</dialog>
+</body>
+</html>

@@ -12,6 +12,8 @@ Forge/_prerequisites.md             # generated from reference/prerequisites.tom
 Forge/<project>/_board.md
 Forge/<project>/_checks.md          # project checks, latest run only
 Forge/<project>/Roles.md            # type: roles, one block per role (templates/roles.md); skill keys and labels only, never skill text
+Forge/<project>/Orchestration.md    # type: orchestration; a forge-orchestration JSON block (the truth) plus its table; approved_at/approved_hash set at G2 (bin/orchestration)
+Forge/<project>/History.md          # written by bin/telemetry backfill: per Task and per route totals (never by hand)
 Forge/<project>/Epic-<slug>.md      # type: epic, <=40 lines
 Forge/<project>/Story-<slug>.md     # type: story, <=15 lines
 Forge/<project>/T-NNN-<slug>.md     # type: task, body ~25 lines (up to 100 is fine; telemetry callouts excluded); may live in <project>/tasks/

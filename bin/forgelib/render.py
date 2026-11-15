@@ -1,5 +1,5 @@
 """Task-note telemetry: frontmatter fields + three folded callouts, written by script (never by a model)."""
-import glob, json, os, re
+import glob, hashlib, json, os, re
 from . import common, ledger, prices, transcript
 
 BEGIN = "<!-- forge:telemetry (written by bin/telemetry; edits here are overwritten) -->"
@@ -143,27 +143,37 @@ def set_frontmatter(text, values):
     return "---\n" + "\n".join(fm) + "\n---\n" + text[m.end():]
 
 
+def note_update(cfg, project, task, with_transcript=True):
+    """The Task note as telemetry would write it: {"summary", "note" (path or None), "old", "new"}. Writes nothing."""
+    calls, events, meta = collect(cfg, project, task, with_transcript)
+    s = summary(cfg, calls, events)
+    lessons = open(lessons_path(project, task)).read() if os.path.exists(lessons_path(project, task)) else ""
+    block = callouts(cfg, calls, events, s, lessons)
+    note = note_path(cfg, project, task)
+    if not note:
+        return {"summary": s, "note": None, "old": None, "new": None, "old_sha": None}
+    with open(note, "rb") as f:
+        raw = f.read()
+    old = raw.decode("utf-8", "replace").replace("\r\n", "\n")
+    text = set_frontmatter(old, s)
+    full = f"{BEGIN}\n{block}\n{END}"
+    if BEGIN in text and END in text:
+        text = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END), lambda _: full, text, count=1, flags=re.S)
+    else:
+        text = text.rstrip("\n") + "\n\n" + full + "\n"
+    return {"summary": s, "note": note, "old": old, "new": text, "old_sha": hashlib.sha256(raw).hexdigest()}
+
+
 def render(project, task, with_transcript=True):
     """Update the Task note. Returns the summary dict. Fail-open: errors are logged, never raised."""
     try:
         cfg = common.load_cfg()
-        calls, events, meta = collect(cfg, project, task, with_transcript)
-        s = summary(cfg, calls, events)
-        lessons = open(lessons_path(project, task)).read() if os.path.exists(lessons_path(project, task)) else ""
-        block = callouts(cfg, calls, events, s, lessons)
-        note = note_path(cfg, project, task)
-        if not note:
+        u = note_update(cfg, project, task, with_transcript)
+        if not u["note"]:
             common.log_error("render", f"no Task note for {project}/{task}")
-            return s
-        text = open(note).read()
-        text = set_frontmatter(text, s)
-        full = f"{BEGIN}\n{block}\n{END}"
-        if BEGIN in text and END in text:
-            text = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END), lambda _: full, text, count=1, flags=re.S)
-        else:
-            text = text.rstrip("\n") + "\n\n" + full + "\n"
-        common.vault_write(cfg, os.path.relpath(note, common.vault_forge(cfg)), text)
-        return s
+            return u["summary"]
+        common.vault_write(cfg, os.path.relpath(u["note"], common.vault_forge(cfg)), u["new"])
+        return u["summary"]
     except Exception as ex:
         common.log_error(f"render {project}/{task}", ex)
         return None

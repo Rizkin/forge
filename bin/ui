@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""forge ui: the read-only web UI, on 127.0.0.1 only.
+
+usage: ui [--port N]        # default [ui].port (7070); serves ui/ and the /api/* JSON; every method but GET answers 405
+Started and stopped by `bin/stack up|down`. Reads the vault (frontmatter and titles), the event spool, runner state and the usage ledger.
+Phoenix, when running, is only linked to for trace drill-down.
+"""
+import argparse, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, stack, uiserver
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--port", type=int)
+    a = ap.parse_args()
+    try:
+        cfg = common.load_cfg()
+    except FileNotFoundError:
+        sys.exit(f"ui: no config at {common.CFG}")
+    port = a.port if a.port is not None else stack.settings(cfg)["ui_port"]
+    try:
+        uiserver.serve(port, cfg)
+    except OSError as ex:
+        sys.exit(f"ui: cannot listen on 127.0.0.1:{port}: {ex.strerror or ex}")
+
+
+main()

@@ -1,7 +1,8 @@
 """Read the event spool: ship it as OTLP/HTTP JSON, and report what is running now. Standard library only; fails open.
 
 The receiver is config `[obs].otlp_url`. It has no default: with the key unset, nothing is sent and no offset moves.
-A span still open when the shipper runs goes out as `<name> (running)` under a distinct span id. When it later finishes, the
+With `[obs].ship_running = true` (default false), a span still open when the shipper runs goes out as `<name> (running)` under a
+distinct span id; with it false, open spans are tracked for `summary` only and nothing is sent until they finish. When it finishes, the
 finished span goes out under the real id with `forge.supersedes` naming the last running copy, so a receiver that replaces spans
 by id and one that does not both show one finished span and a superseded running trail.
 """
@@ -18,6 +19,25 @@ def otlp_url():
         return common.load_cfg().get("obs", {}).get("otlp_url") or None
     except Exception:
         return None
+
+
+def ship_running_cfg():
+    """`[obs].ship_running`: send `(running)` copies of open spans. Off unless the config says true."""
+    try:
+        return common.load_cfg().get("obs", {}).get("ship_running") is True
+    except Exception:
+        return False
+
+
+ERROR_POINTS = frozenset({"call.failed", "quota.limit_hit"})
+ERROR_OUTCOMES = frozenset({"fail", "error", "infra", "timeout", "killed"})
+
+
+def status_code(name, attrs):
+    """OTLP status: 2 (ERROR) for a failure point, a span with error_class, or a failing outcome; 1 (OK) otherwise."""
+    if name in ERROR_POINTS or attrs.get("error_class") or attrs.get("outcome") in ERROR_OUTCOMES:
+        return 2
+    return 1
 
 
 def events_dir():
@@ -89,7 +109,7 @@ def payload(spans):
                         "traceId": s["trace_id"], "spanId": s["span_id"], **({"parentSpanId": s["parent_id"]} if s.get("parent_id") else {}),
                         "name": s["name"], "kind": 1, "startTimeUnixNano": _nano(s["start"]), "endTimeUnixNano": _nano(s["end"]),
                         "attributes": [_attr(k, v) for k, v in s["attrs"].items()],
-                        "status": {"code": 2 if s["attrs"].get("outcome") in ("fail", "error") else 1}} for s in ss]}]})
+                        "status": {"code": status_code(s["name"], s["attrs"])}} for s in ss]}]})
     return {"resourceSpans": out}
 
 
@@ -104,10 +124,12 @@ def _post(url, body, timeout):
             raise OSError(f"receiver answered {r.status}")
 
 
-def ship(url, root=None, now=None, timeout=5):
-    """Send everything not yet sent. Never raises. {"sent": n} on success; {"sent": 0, "error": ...} keeps every offset."""
+def ship(url, root=None, now=None, timeout=5, ship_running=None):
+    """Send everything not yet sent. Never raises. {"sent": n} on success; {"sent": 0, "error": ...} keeps every offset.
+    `ship_running` None reads `[obs].ship_running` (default off): open spans are then tracked but no `(running)` copy is sent."""
     root = root or events_dir()
     now = time.time() if now is None else now
+    ship_running = ship_running_cfg() if ship_running is None else bool(ship_running)
     if not url:
         return {"sent": 0, "skipped": "no receiver configured"}
     try:
@@ -140,6 +162,8 @@ def ship(url, root=None, now=None, timeout=5):
                     spans.append({**{k: r.get(k) for k in ("project", "trace_id", "parent_id", "name")}, "span_id": sid,
                                   "start": ts, "end": ts, "attrs": r.get("attrs") or {}})
         for sid, o in opened.items():
+            if not ship_running:
+                break
             if o.get("run_ts") is not None and now - o["run_ts"] < RUNNING_EVERY_S:
                 continue
             st = o["start"]

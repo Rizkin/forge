@@ -3,6 +3,7 @@
 
 usage: obs ship                                         # send unsent spool records to [obs].otlp_url (unset: does nothing)
        obs status [--json | --md]                       # what is running now, spool size, unshipped records, orphan processes
+       obs backfill --project P [--dry]                 # usage-ledger rows -> finished model.call spans in the spool (forge.backfill=1); idempotent
        obs span-start NAME [--project P --task T] [--parent ID] [--run R] [--attr k=v ...]   # prints the span id
        obs span-end SPAN_ID [--project P --task T] [--outcome O] [--verdict V] [--attr k=v ...]
        obs point NAME [--project P --task T] [--attr k=v ...]
@@ -48,6 +49,9 @@ def main():
         return p
 
     sub.add_parser("ship")
+    bf = sub.add_parser("backfill")
+    bf.add_argument("--project", required=True)
+    bf.add_argument("--dry", action="store_true")
     st = sub.add_parser("status")
     st.add_argument("--json", action="store_true")
     st.add_argument("--md", action="store_true")
@@ -60,6 +64,13 @@ def main():
     if a.cmd == "ship":
         r = obs.ship(obs.otlp_url())
         print("obs:", r.get("skipped") or (f"sent {r['sent']} span(s)" if "error" not in r else f"receiver not reached ({r['error']}); will retry"))
+    elif a.cmd == "backfill":
+        from forgelib import backfill
+        r = backfill.obs_backfill(a.project, dry=a.dry)
+        print(f"obs backfill{' (dry run)' if a.dry else ''}: {r['rows']} ledger row(s) in {r['tasks']} Task(s): {r['new']} new span(s)"
+              f"{' would be' if a.dry else ''} written, {r['present']} already present, {r['skipped']} skipped (no timestamp)")
+        if r["new"] and not a.dry:
+            print("obs backfill: run `bin/obs ship` to send them (they are marked forge.backfill=1)")
     elif a.cmd == "status":
         s = obs.summary(url=obs.otlp_url())
         if a.json:

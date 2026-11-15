@@ -42,7 +42,7 @@ ATTRS = {
     "openinference.span.kind": KINDS, "llm.model_name": ID, "llm.provider": ID,
     "llm.token_count.prompt": NUM, "llm.token_count.completion": NUM, "llm.token_count.total": NUM,
     "forge.running": NUM, "forge.stale": NUM, "forge.hb": NUM, "forge.supersedes": ID, "forge.reason": REASONS,
-    "forge.count": NUM, "forge.cmd": ID, "forge.run_id": ID,
+    "forge.count": NUM, "forge.cmd": ID, "forge.run_id": ID, "forge.backfill": NUM,
 }
 
 _tls = threading.local()

@@ -1,0 +1,19 @@
+{
+ "v": 1,
+ "lanes": 5,
+ "tier_caps": {"2": 2, "3": 4},
+ "project_gates": ["G1", "G2"],
+ "nodes": [
+  {"id": "preflight", "kind": "Check", "label": "Preflight check", "command": "task_check", "on_fail": "stop"},
+  {"id": "build", "kind": "Build", "label": "Build", "when": "not_tier_4", "agent": {"tier": "task", "route": "auto"}, "max_turns": {"default": 40, "2": 80}, "skills": true},
+  {"id": "ralph", "kind": "Ralph", "label": "Ralph loop (Tier 4)", "when": "tier_4", "runs": 3, "loops": 2, "judge_model": "glm-5.3", "takeover_tier": 2},
+  {"id": "check", "kind": "Check", "label": "Check", "command": "task_check", "on_fail": "fix"},
+  {"id": "review", "kind": "Review", "label": "Review", "when": "not_spike", "reviewers": ["openai", "kimi", "zai", "anthropic"], "max_reviewers": 3, "severity_gate": "major"},
+  {"id": "fix", "kind": "Fix", "label": "Fix", "agent": {"tier": "task", "route": "auto"}, "max_rounds": 3, "max_rounds_spike": 1, "loop_to": "check"},
+  {"id": "verify", "kind": "Verify", "label": "Verify", "agent": {"model": "opus"}, "verify_skills": true, "on_fail": "fix", "on_fail_after_cap": "hard_stop"},
+  {"id": "pr", "kind": "PR", "label": "Open PR"},
+  {"id": "ci", "kind": "CI", "label": "CI green", "on_fail_after_cap": "hard_stop"},
+  {"id": "g3", "kind": "Gate", "label": "G3 irreversible actions", "gate": "G3", "when": "irreversible_in_diff"},
+  {"id": "merge", "kind": "Merge", "label": "Merge", "method": "squash"}
+ ]
+}

@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""forge stack: start, check and stop the local observability stack (Phoenix, the OpenTelemetry Collector, bin/ui).
+
+usage: stack up                 # start what is not running; idempotent; waits for each health check; exit 1 if any failed
+       stack down               # stop all three and verify no process is left; exit 1 if one is
+       stack status [--json]    # each service: state, pid, port, memory (MB)
+Pid files and logs: $FORGE_STATE_DIR/stack/ (default ~/.local/state/forge/stack/). Everything binds to 127.0.0.1.
+Phoenix and the Collector are separate installs: see reference/stack.md. Config: [stack], [phoenix] port, [ui] port.
+"""
+import argparse, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import stack
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("up")
+    sub.add_parser("down")
+    st = sub.add_parser("status")
+    st.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+
+    if a.cmd == "up":
+        res = stack.up()
+        for r in res:
+            print(f"{r['name']:8} {'ok  ' if r['ok'] else 'FAIL'} {r['detail']}" + (f" (pid {r['pid']})" if r.get("pid") else ""))
+        sys.exit(0 if all(r["ok"] for r in res) else 1)
+    if a.cmd == "down":
+        res = stack.down()
+        for r in res:
+            print(f"{r['name']:8} {r['detail']}")
+        left = sum(r["left"] for r in res)
+        print(f"processes left: {left}")
+        sys.exit(0 if left == 0 else 1)
+    rows = stack.status()
+    if a.json:
+        print(json.dumps(rows))
+        return
+    print(f"{'service':8} {'state':15} {'pid':>7} {'port':>5} {'rss MB':>7}")
+    for r in rows:
+        print(f"{r['name']:8} {r['state']:15} {str(r['pid'] or '-'):>7} {r['port']:>5} {r['rss_mb'] or '-':>7}")
+
+
+main()

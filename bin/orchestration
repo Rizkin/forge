@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""forge orchestration: read the pipeline as data (global default, project note, Task override). Read-only: it prints, it never writes the vault.
+
+usage: orchestration show  --project P [--task T]    # the merged pipeline as a table, the levels found, problems, validation, approval
+       orchestration check --project P [--task T]    # validation refusals and merge problems only; exit 1 if there are any
+       orchestration note  --project P               # the text of Forge/<P>/Orchestration.md written from the global default (for the note writer)
+       orchestration hash  --project P               # sha256 of the project note's JSON block (the approved_hash value), or of the default
+"""
+import argparse, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import orchestration as orch
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", choices=("show", "check", "note", "hash"))
+    ap.add_argument("--project", required=True)
+    ap.add_argument("--task")
+    a = ap.parse_args()
+    r = orch.load(a.project, a.task)
+    if a.cmd == "note":
+        sys.stdout.write(orch.render_note(a.project, r["levels"]["global"]))
+    elif a.cmd == "hash":
+        print(orch.hash_field(r["levels"]["project"] if r["levels"]["project"] is not None else r["levels"]["global"]))
+    elif a.cmd == "check":
+        for line in r["problems"] + r["validation"]:
+            print("refused:" if line in r["validation"] else "problem:", line)
+        sys.exit(1 if r["problems"] or r["validation"] else 0)
+    else:
+        print(f"pipeline for {a.project}" + (f" / {a.task}" if a.task else "") + f"  (sha256 {r['digest'][:12]})")
+        print("levels: " + ", ".join(k + (" (note)" if v is not None else " (none)") for k, v in r["levels"].items() if k != "global") + ", global default")
+        ap_ = r["approved"]
+        print("approval: " + (f"{ap_['approved_at']} " + ("hash matches" if ap_["matches"] else "HASH DOES NOT MATCH the block") if ap_["approved_hash"] else "not approved yet"))
+        print(f"lanes {r['merged'].get('lanes')} · tier caps {r['merged'].get('tier_caps')} · project gates {', '.join(r['merged'].get('project_gates', []))}\n")
+        sys.stdout.write(orch.render_table(r["merged"]))
+        for line in r["problems"]:
+            print("problem:", line)
+        for line in r["validation"]:
+            print("refused:", line)
+
+
+main()

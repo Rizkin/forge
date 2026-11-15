@@ -11,6 +11,7 @@ usage: telemetry start  --project P --task T [--tier N --work-class C]   # Task 
        telemetry prices [--refresh] [--force] [--slug SLUG]
        telemetry views                                    # upgrade _board/_dashboard notes from templates
        telemetry show   [--project P --task T]            # totals for the terminal (never for PR bodies)
+       telemetry backfill --project P [--dry] [--no-transcript]   # re-render the panel of every Task note with ledger rows; write History.md (guarded)
 Ledger: ~/.local/state/forge/usage/<project>/<task>.jsonl. Errors: ~/.local/state/forge/errors.log.
 """
 import argparse, json, os, subprocess, sys, threading, uuid
@@ -71,8 +72,20 @@ def main():
         ap.add_argument(f, type=int)
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--no-transcript", action="store_true")
     a = ap.parse_args()
     cfg = common.load_cfg()
+    if a.cmd == "backfill":
+        if not a.project:
+            ap.error("backfill needs --project")
+        from forgelib import backfill
+        rep = backfill.telemetry_backfill(cfg, a.project, dry=a.dry, with_transcript=not a.no_transcript)
+        for rel, outcome in rep:
+            print(f"{outcome:12} {rel}")
+        skipped = [r for r in rep if r[1].startswith("SKIPPED")]
+        print(f"telemetry backfill{' (dry run)' if a.dry else ''}: {len(rep)} note(s); {len(skipped)} skipped because they changed since they were read")
+        return
     budget = float(cfg.get("telemetry", {}).get("phase_timeout_s", 3))
     project, task, phase = ledger.context(a.project, a.task, a.phase)
 
