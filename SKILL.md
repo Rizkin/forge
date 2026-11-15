@@ -7,7 +7,7 @@ description: Use for any build work - new project idea, feature in an existing r
 
 Run checks first, from the project repo: `bin/checks` (auto: **full** on a project's first use, else **quick**, under 10 s; fail closed, exit 1 = stop and walk the user through `NEXT:`). Results: `Forge/<project>/_checks.md`. Config: `~/.config/forge/config.toml`. Secrets: never print, log or write them anywhere.
 
-Telemetry is written by scripts and fails open (never wait on it, never retry it): `bin/telemetry start --project P --task T` when a Task begins, `bin/telemetry phase --phase review|verify|fix` at each phase change, `bin/telemetry event --phase verify --role verifier --outcome pass|fail --reason "…"` for verdicts, `bin/telemetry end --reviews <dir>` at Task end. `bin/build` and `bin/review` log their own calls. Never copy telemetry into a repo or PR body.
+Telemetry is written by scripts and fails open (never wait on it, never retry it): `bin/telemetry start --project P --task T` when a Task begins, `bin/telemetry phase --phase review|verify|fix` at each phase change, `bin/telemetry event --phase verify --role verifier --outcome pass|fail --reason "…"` for verdicts, `bin/telemetry end --reviews <dir>` at Task end. `bin/build` and `bin/review` log their own calls. Never copy telemetry into a repo or PR body. Every script also writes start and end events (no content) to a local spool: `bin/obs status` shows what is running now and what is stale, `bin/reap` lists and kills processes a run left behind. See `reference/observability.md`.
 
 ## Route (pick one, say which, one line)
 

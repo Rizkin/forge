@@ -16,7 +16,7 @@ With --since, new findings on files outside the fix diff are deferred, and an ea
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, sys, tempfile, time, tomllib, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, findings, ledger
+from forgelib import common, events, findings, ledger, obs, reap
 from forgelib.common import CFG, SKIP_FILES, SECRET_RE, get_diff, load_env, scan
 
 SHAPE = """{{"severity": "blocker|major|minor", "file": "<path>", "line": <n>, "claim": "<the concrete failing scenario>", "evidence": "<a failing test name or command output that proves it, or empty>"}}"""
@@ -54,6 +54,46 @@ EARLIER FINDINGS:
 FIX DIFF:
 {diff}
 """
+
+
+OBS = {"step": None, "project": None, "task": None, "run": None, "done": False}
+
+
+def obs_attempt_end(seg, name, route, model, usage, outcome, secs, err=None):
+    """Close a reviewer's model.call span: tokens, seconds, outcome. A failure is recorded as a class, never as its text."""
+    try:
+        a = {"outcome": outcome, "seconds": round(secs, 1)}
+        rows = [u for u in (usage or []) if u]
+        if rows:
+            t = {k: sum(int(u.get(k) or 0) for u in rows) for k in ("in", "out", "cache_read", "cache_write")}
+            a.update(tokens_in=t["in"], tokens_out=t["out"], cache_read=t["cache_read"], cache_write=t["cache_write"])
+            a["llm.token_count.prompt"] = t["in"] + t["cache_read"] + t["cache_write"]
+            a["llm.token_count.completion"] = t["out"]
+            a["llm.token_count.total"] = t["in"] + t["cache_read"] + t["cache_write"] + t["out"]
+        if route and model:
+            a.update(route=route, model=model)
+            a.update({"llm.model_name": model, "openinference.span.kind": "LLM"})
+        seg.end(**a)
+        if err is not None:
+            cls = events.error_class(err)
+            base = {k: v for k, v in {"reviewer": name, "route": route, "model": model}.items() if v}
+            events.point("call.failed", OBS["project"], OBS["task"], {**base, "error_class": cls}, parent=OBS["step"])
+            if cls in ("rate_limit", "balance"):
+                events.point("quota.limit_hit", OBS["project"], OBS["task"], {**base, "error_class": cls}, parent=OBS["step"])
+    except Exception as ex:
+        common.log_error("review.obs_attempt_end", ex)
+
+
+def obs_end(code):
+    if OBS["done"] or not OBS["step"]:
+        return
+    OBS["done"] = True
+    try:
+        OBS["step"].end(exit_code=code, outcome="pass" if code == 0 else "fail")
+        reap.reap_run(OBS["run"], "run_end", OBS["project"], OBS["task"])
+        obs.ship_detached()
+    except Exception as ex:
+        common.log_error("review.obs_end", ex)
 
 
 def run_cli(cmd, prompt, env, timeout=600, stdin=False):
@@ -137,6 +177,9 @@ def gate(out, answered, prior, fix_files, phase, tele):
     with open(os.path.join(out, "findings.json"), "w") as f:
         json.dump({"findings": tagged, "deferred": deferred, "prior": status, "fix_required": need, "counts": c}, f, indent=1)
     ledger.event(phase, "findings", "fail" if need else "pass", line.split(": ", 1)[1], **tele)
+    if OBS["step"]:
+        OBS["step"].set(fix_required=need, blockers=c["blockers"], majors=c["majors_proven"] + c["majors_unproven"], minors=c["minors"],
+                        deferred=c["deferred"])
     return line
 
 
@@ -205,23 +248,33 @@ def main():
 
     out = a.out or tempfile.mkdtemp(prefix="forge-review-")
     os.makedirs(out, exist_ok=True)
+    project, task, _ = ledger.context(a.project, a.task, a.phase)
+    run = reap.new_run_id()
+    os.environ.update({k: v for k, v in reap.mark(dict(os.environ), run).items() if k in ("FORGE_RUN_ID", "FORGE_OWNER_PID", "FORGE_RUN_PARENTS")})
+    env = load_env()
+    OBS.update(project=project, task=task, run=run,
+               step=events.start("step.review", project, task, {"forge.run_id": run}))
 
     def one(name):
         t0 = time.time()
         att = ledger.next_attempt(a.phase, f"reviewer:{name}", **tele)
         tele_n = dict(tele, attempt=att)
+        seg = events.start("model.call", project, task, {"reviewer": name, "attempt": att}, parent=OBS["step"])
         try:
             text, usage, model, route = RUNNERS[name](prompt, dict(rcfg[name], _tele=dict(tele_n, phase=a.phase)), env)
             parsed = None if a.prompt_only else findings.parse_reply(text)
             if parsed is None and not a.prompt_only:
                 ledger.log(a.phase, f"reviewer:{name}", route, model=model, usage=usage, prompt=prompt, output=text,
                            outcome="error", reason="reply did not parse as findings JSON", **tele_n)
+                obs_attempt_end(seg, name, route, model, usage, "error", time.time() - t0, err="reply did not parse as findings JSON")
                 return name, "error", "reply did not parse as findings JSON; raw reply:\n" + text, None
             ledger.log(a.phase, f"reviewer:{name}", route, model=model, usage=usage, prompt=prompt, output=text,
                        outcome="pass", reason=f"{round(time.time() - t0)}s", **tele_n)
+            obs_attempt_end(seg, name, route, model, usage, "pass", time.time() - t0)
             return name, "ok", text, parsed
         except Exception as e:  # noqa
             err = common.redact(e, 300)
+            obs_attempt_end(seg, name, None, rcfg[name].get("model"), None, "error", time.time() - t0, err=err)
             ledger.log(a.phase, f"reviewer:{name}", f"reviewer:{name}", model=rcfg[name].get("model"), usage=[{"in": 0, "out": 0, "exact": True}],
                        outcome="error", reason=err, **tele_n)
             return name, "error", err, None
@@ -239,4 +292,19 @@ def main():
     sys.exit(0 if any(s == "ok" for _, s, _, _ in results) else 1)
 
 
-main()
+def run():
+    code = 0
+    try:
+        main()
+    except SystemExit as ex:
+        code = ex.code if isinstance(ex.code, int) else (0 if ex.code is None else 1)
+        raise
+    except BaseException:
+        code = 1
+        raise
+    finally:
+        obs_end(code)
+
+
+if __name__ == "__main__":
+    run()

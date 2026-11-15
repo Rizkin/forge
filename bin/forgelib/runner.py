@@ -6,10 +6,11 @@ killed at any point resumes at the node that was running. Stdlib only, like the 
 import contextlib, fcntl, json, os, re, signal, subprocess, time
 from dataclasses import asdict, dataclass, field
 
-from . import common, findings, ledger
+from . import common, events, findings, ledger, obs, reap
 
 BIN = os.path.join(common.FORGE, "bin")
 TERMINAL = ("Ready", "Stopped")
+NODE_OUTCOME = {"skipped_green": "skipped", "clean": "pass", "PASS": "pass", "FAIL": "fail", "fix_required": "fail", "fix_required_at_cap": "fail"}
 BUILD_EXIT = {0: "pass", 1: "fail", 75: "infra", 76: "incomplete", 124: "timeout"}
 # A check that cannot run is infrastructure, not a red test. Only the test tool itself missing counts: a missing module the
 # Task is about to write (ModuleNotFoundError: No module named 'calc') is a legitimate red.
@@ -176,6 +177,8 @@ class Runner:
         self.st, self.dir, self.tools = st, rundir, tools or Tools()
         self.path = os.path.join(rundir, "state.json")
         self.trace = Trace(os.path.join(rundir, "trace.jsonl"), st.task)
+        self.run_id, self.ev = reap.new_run_id(), None
+        self.marker = {k: v for k, v in reap.mark(dict(os.environ), self.run_id).items() if k in ("FORGE_RUN_ID", "FORGE_OWNER_PID", "FORGE_RUN_PARENTS")}
 
     # state and process plumbing
 
@@ -190,6 +193,8 @@ class Runner:
                 self._step()
         finally:
             os.close(fd)
+            reap.reap_run(self.run_id, "run_end", self.st.project, self.st.task)
+            obs.ship_detached()
         return self.st.stage
 
     def _step(self):
@@ -199,10 +204,15 @@ class Runner:
         st.attempt += 1
         self.save()
         t0 = time.monotonic()
-        with self.trace.span("forge.task.step", node=name, attempt=st.attempt, fix_round=st.fix_round) as sp:
+        ev_attrs = {"stage": name, "attempt": st.attempt, "fix_round": st.fix_round}
+        with events.span(f"node.{name}", st.project, st.task, ev_attrs) as ev, \
+                self.trace.span("forge.task.step", node=name, attempt=st.attempt, fix_round=st.fix_round) as sp:
+            self.ev = ev
             outcome, nxt = getattr(self, "node_" + name)()
             secs = time.monotonic() - t0
             sp.update(seconds=round(secs, 2), outcome=outcome)
+            if NODE_OUTCOME.get(outcome, outcome) in events.OUTCOMES:
+                ev.set(outcome=NODE_OUTCOME.get(outcome, outcome))
         st.history.append([name, outcome, round(secs, 2)])
         st.stage, st.attempt, st.child_pgid, st.child_start = nxt, 0, None, None
         self.save()
@@ -216,7 +226,7 @@ class Runner:
         with self.trace.span("forge.agent.cli", binary=name, attempt=st.attempt) as sp, open(stem + ".err", "w") as err:
             t0 = time.monotonic()
             try:
-                p = subprocess.Popen(argv, cwd=st.worktree, env=env or child_env(extra_env), stdout=subprocess.PIPE, stderr=err,
+                p = subprocess.Popen(argv, cwd=st.worktree, env={**(env or child_env(extra_env)), **self.marker, **(self.ev.env() if self.ev else {})}, stdout=subprocess.PIPE, stderr=err,
                                      stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, text=True,
                                      start_new_session=True)
             except OSError as ex:  # program missing or not executable

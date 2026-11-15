@@ -9,6 +9,18 @@ for k in ("FORGE_PROJECT", "FORGE_TASK", "FORGE_PHASE", "FORGE_RALPH"):
 sys.path.insert(0, BIN)
 from forgelib import runner  # noqa: E402
 
+_PREV_STATE = os.environ.get("FORGE_STATE_DIR")
+
+
+def setUpModule():
+    os.environ["FORGE_STATE_DIR"] = os.path.join(TMP, "state")
+
+
+def tearDownModule():
+    if _PREV_STATE is not None:
+        os.environ["FORGE_STATE_DIR"] = _PREV_STATE
+
+
 GREEN = "test -f DONE"  # the check: green once a builder has made DONE
 COUNTER = [0]
 
@@ -44,6 +56,7 @@ def fakes(d, build_exit=0, build_green=True, reviews=("clean",), verdicts=("PASS
         args = sys.argv[1:]
         wt, phase = args[args.index("--worktree") + 1], args[args.index("--phase") + 1]
         open(D + "/build.calls", "a").write(phase + "\\n")
+        open(D + "/build.env", "w").write(json.dumps({{k: os.environ.get(k) for k in ("FORGE_PARENT_SPAN", "FORGE_RUN_ID", "FORGE_OWNER_PID")}}))
         n = len(open(D + "/build.calls").read().split())
         print("builder_family: fakefam (pass as bin/review --builder)", file=sys.stderr)
         if {build_exit}:
@@ -265,6 +278,36 @@ class Trace(unittest.TestCase):
         blob = open(os.path.join(rd, "trace.jsonl")).read()
         self.assertNotIn("BRIEF-SECRET-TEXT", blob)
         self.assertNotIn(st.worktree, blob)
+
+
+class Events(unittest.TestCase):
+    def spans(self, task):
+        p = os.path.join(TMP, "state", "events", "rt", task + ".jsonl")
+        recs = [json.loads(line) for line in open(p)]
+        ends = {r["span_id"]: r for r in recs if r["type"] == "end"}
+        return [(r, ends.get(r["span_id"])) for r in recs if r["type"] == "start"]
+
+    def test_one_event_span_per_node_with_stage_attempt_and_outcome_and_no_content(self):
+        d, st, rd = make()
+        go(d, st, rd)
+        nodes = [(s["name"], s["attrs"], e["attrs"] if e else None) for s, e in self.spans(st.task) if s["name"].startswith("node.")]
+        self.assertEqual([n[0] for n in nodes], [f"node.{x}" for x in stages(st)])
+        for _, start, end in nodes:
+            self.assertEqual(set(start), {"stage", "attempt", "fix_round"})
+            self.assertIsNotNone(end)
+        self.assertEqual(dict(zip(stages(st), [n[2].get("outcome") for n in nodes]))["Review"], "pass")
+        blob = open(os.path.join(TMP, "state", "events", "rt", st.task + ".jsonl")).read()
+        self.assertNotIn("BRIEF-SECRET-TEXT", blob)
+        self.assertNotIn(st.worktree, blob)
+
+    def test_children_get_the_run_marker_and_the_node_span_as_their_parent(self):
+        d, st, rd = make()
+        go(d, st, rd)
+        env = json.loads(open(os.path.join(d, "build.env")).read())
+        node = [s for s, _ in self.spans(st.task) if s["name"] == "node.Build"][0]
+        self.assertEqual(env["FORGE_PARENT_SPAN"], node["span_id"])
+        self.assertRegex(env["FORGE_RUN_ID"], r"^[0-9a-f]{12}$")
+        self.assertEqual(env["FORGE_OWNER_PID"], str(os.getpid()))
 
 
 DRIVER = """

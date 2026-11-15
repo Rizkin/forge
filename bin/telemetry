@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """forge task telemetry. Fails OPEN: every subcommand exits 0 and never blocks work for more than a few seconds.
 
-usage: telemetry start  --project P --task T            # Task begins (records window + session)
+usage: telemetry start  --project P --task T [--tier N --work-class C]   # Task begins (records window + session, opens the `task` event span)
        telemetry phase  --phase PH [--project P --task T]  # phase change; re-renders the Task note
        telemetry event  --phase PH --role R --outcome O [--reason TEXT]   # verdicts, triage (no tokens)
        telemetry log    --phase PH --role R --model M --route RT [--in N --out N --cache-read N --cache-write N]
@@ -16,6 +16,7 @@ Ledger: ~/.local/state/forge/usage/<project>/<task>.jsonl. Errors: ~/.local/stat
 import argparse, json, os, subprocess, sys, threading, uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from forgelib import common, ledger, prices, render, views
+from forgelib import events as evlib
 
 HERE = os.path.abspath(__file__)
 
@@ -39,6 +40,8 @@ def detach(*args):
 def current_write(**kw):
     p = os.path.join(common.state_dir(), "current.json")
     cur = common.read_json(p, {})
+    if kw.get("task") and (cur.get("project"), cur.get("task")) != (kw.get("project"), kw["task"]):
+        cur = {"started": common.iso()}  # another Task: its run starts now
     cur.update({k: v for k, v in kw.items() if v is not None})
     common.write_atomic(p, json.dumps(cur))
 
@@ -60,8 +63,10 @@ def meta_update(project, task, **kw):
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("cmd")
-    for f in ("--run", "--project", "--task", "--phase", "--role", "--model", "--route", "--outcome", "--reason", "--reviews", "--slug"):
+    for f in ("--run", "--project", "--task", "--phase", "--role", "--model", "--route", "--outcome", "--reason", "--reviews", "--slug",
+              "--work-class"):
         ap.add_argument(f)
+    ap.add_argument("--tier", type=int)
     for f in ("--in", "--out", "--cache-read", "--cache-write", "--chars-in", "--chars-out"):
         ap.add_argument(f, type=int)
     ap.add_argument("--refresh", action="store_true")
@@ -72,7 +77,9 @@ def main():
     project, task, phase = ledger.context(a.project, a.task, a.phase)
 
     if a.cmd == "start":
-        current_write(project=project, task=task, phase=a.phase or "build")
+        current_write(project=project, task=task, phase=a.phase or "build", started=common.iso())
+        evlib.start("task", project, task, {k: v for k, v in (("tier", a.tier), ("work_class", a.work_class)) if v is not None},
+                     span_id=evlib.root_span_id(project, task), pid=False)
         m = common.read_json(render.meta_path(project, task), {})
         meta_update(project, task, started=m.get("started") or common.iso(), phase=True, phase_name=a.phase or "build",
                     lessons_run=None)  # a new run invalidates any lessons job still in flight
@@ -101,6 +108,9 @@ def main():
         print(f"telemetry: rendered {project}/{task}: {s}" if s else "telemetry: render skipped (see errors.log)")
     elif a.cmd == "end":
         s = None
+        if evlib.run_id(project, task):
+            evlib.finish(evlib.root_span_id(project, task), project, task,
+                          {k: v for k, v in (("outcome", a.outcome), ("tier", a.tier), ("work_class", a.work_class)) if v is not None})
         try:  # clear the current Task first, so a broken ledger can't leave later calls attributed to it
             cur = common.read_json(os.path.join(common.state_dir(), "current.json"), {})
             if cur.get("task") == task:

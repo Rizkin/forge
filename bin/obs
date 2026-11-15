@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""forge observability CLI. Fails OPEN: every subcommand exits 0.
+
+usage: obs ship                                         # send unsent spool records to [obs].otlp_url (unset: does nothing)
+       obs status [--json | --md]                       # what is running now, spool size, unshipped records, orphan processes
+       obs span-start NAME [--project P --task T] [--parent ID] [--run R] [--attr k=v ...]   # prints the span id
+       obs span-end SPAN_ID [--project P --task T] [--outcome O] [--verdict V] [--attr k=v ...]
+       obs point NAME [--project P --task T] [--attr k=v ...]
+       obs heartbeat SPAN_ID [--project P --task T]
+The spool is $FORGE_STATE_DIR/events (default ~/.local/state/forge/events). Attributes outside the allowlist in
+forgelib/events.py are dropped; no prompt, diff, file or test output can go in. Config: [obs] otlp_url = "http://host:port/v1/traces".
+"""
+import argparse, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, events, obs
+
+
+def parse_attrs(items):
+    out = {}
+    for it in items or []:
+        k, _, v = it.partition("=")
+        if v in ("true", "false"):
+            out[k] = v == "true"
+            continue
+        try:
+            out[k] = int(v)
+        except ValueError:
+            try:
+                out[k] = float(v)
+            except ValueError:
+                out[k] = v
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name, positional=None, **extra):
+        p = sub.add_parser(name)
+        if positional:
+            p.add_argument(positional)
+        p.add_argument("--project")
+        p.add_argument("--task")
+        p.add_argument("--attr", action="append", default=[])
+        for f in extra.get("flags", ()):
+            p.add_argument(f)
+        return p
+
+    sub.add_parser("ship")
+    st = sub.add_parser("status")
+    st.add_argument("--json", action="store_true")
+    st.add_argument("--md", action="store_true")
+    add("span-start", "name", flags=("--parent", "--run"))
+    add("span-end", "span_id", flags=("--outcome", "--verdict"))
+    add("point", "name")
+    add("heartbeat", "span_id")
+    a = ap.parse_args()
+
+    if a.cmd == "ship":
+        r = obs.ship(obs.otlp_url())
+        print("obs:", r.get("skipped") or (f"sent {r['sent']} span(s)" if "error" not in r else f"receiver not reached ({r['error']}); will retry"))
+    elif a.cmd == "status":
+        s = obs.summary(url=obs.otlp_url())
+        if a.json:
+            print(json.dumps(s))
+        elif a.md:
+            sys.stdout.write(obs.render_md(s))
+        else:
+            print(f"receiver: {s['receiver'] or 'not configured'}")
+            print(f"spool: {s['files']} file(s), {s['bytes']} bytes, {s['unshipped']} record(s) not shipped")
+            for r in s["running"]:
+                print(f"running: {r['name']} {r['project']}/{r['task']} {r['elapsed_min']} min"
+                      + (" STALE" if r["stale"] else "") + (" owner gone" if r["owner_dead"] else ""))
+            for p in s["orphans"]:
+                print(f"orphan: pid {p['pid']} {p['cmd']} {int(p['elapsed_s'] // 60)} min in {p['cwd']}")
+            if not s["running"] and not s["orphans"]:
+                print("nothing running")
+    else:
+        project, task, _ = common_context(a)
+        attrs = parse_attrs(a.attr)
+        if a.cmd == "span-start":
+            s = events.start(a.name, project, task, attrs, parent=a.parent, run=a.run, pid=False)
+            print(s.id)
+        elif a.cmd == "span-end":
+            events.finish(a.span_id, project, task, {**attrs, **{k: v for k, v in (("outcome", a.outcome), ("verdict", a.verdict)) if v}})
+        elif a.cmd == "point":
+            events.point(a.name, project, task, attrs)
+        elif a.cmd == "heartbeat":
+            events.heartbeat(a.span_id, project, task)
+
+
+def common_context(a):
+    from forgelib import ledger
+    return ledger.context(a.project, a.task)
+
+
+try:
+    main()
+except SystemExit as e:
+    if isinstance(e.code, int) and e.code == 2:
+        raise
+except Exception as ex:
+    common.log_error("obs " + " ".join(sys.argv[1:2]), ex)
+    print(f"obs: error logged (fail-open): {common.redact(ex, 120)}", file=sys.stderr)
+sys.exit(0)

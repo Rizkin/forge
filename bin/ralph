@@ -10,9 +10,28 @@ Exit 0 = passed (Tier 4 or the Tier 2 takeover); 75 = infra (quota, auth) on the
 """
 import argparse, os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, gates, ledger, ralph
+from forgelib import common, events, gates, ledger, obs, ralph, reap
 
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build")
+OBS = {"step": None, "loop": None, "iter": None, "judge": None, "project": None, "task": None, "run": None, "done": False, "loops": 0, "in_loop": 0,
+       "iters": 0, "escalated": False}
+
+
+def obs_end(code):
+    """Close whatever span is still open (an exit from deep inside a loop leaves one), the step last; reap; ship. Once only."""
+    if OBS["done"] or not OBS["step"]:
+        return
+    OBS["done"] = True
+    try:
+        for k in ("judge", "iter", "loop"):
+            if OBS[k]:
+                OBS[k].end(outcome="error")
+        out = {0: "escalated" if OBS["escalated"] else "pass", 75: "infra"}.get(code, "fail")
+        OBS["step"].end(exit_code=code, outcome=out, loop=OBS["loops"], iteration=OBS["iters"])
+        reap.reap_run(OBS["run"], "run_end", OBS["project"], OBS["task"])
+        obs.ship_detached()
+    except Exception as ex:
+        common.log_error("ralph.obs_end", ex)
 
 
 def main():
@@ -46,6 +65,10 @@ def main():
     if not secrets.get("ZAI_API_TOKEN"):
         sys.exit("FAIL: ZAI_API_TOKEN not set; Tier 4 builds and judges on the Z.ai route")
     model = ralph.judge_model(cfg)
+    run = reap.new_run_id()
+    os.environ.update({k: v for k, v in reap.mark(dict(os.environ), run).items() if k in ("FORGE_RUN_ID", "FORGE_OWNER_PID", "FORGE_RUN_PARENTS")})
+    OBS.update(project=project, task=task, run=run,
+               step=events.start("step.ralph", project, task, {"attempt": attempt, "forge.run_id": run, **({"fix_round": attempt} if phase == "fix" else {})}))
     passthru = [*(["--max-turns", str(a.max_turns)] if a.max_turns else []), *(["--scope", a.scope] if a.scope else []),
                 "--project", project, "--task", task, "--phase", phase, "--attempt", str(attempt)]
 
@@ -59,7 +82,14 @@ def main():
             os.unlink(f.name)
 
     def build(note):
-        if run_build(4, brief + note, dict(os.environ, FORGE_RALPH="1")) == 75:
+        if OBS["loop"] is None:
+            OBS["loops"] += 1
+            OBS["in_loop"] = 0
+            OBS["loop"] = events.start("ralph.loop", project, task, {"loop": OBS["loops"]}, parent=OBS["step"])
+        OBS["in_loop"] += 1
+        OBS["iters"] += 1
+        OBS["iter"] = events.start("ralph.iteration", project, task, {"loop": OBS["loops"], "iteration": OBS["in_loop"]}, parent=OBS["loop"])
+        if run_build(4, brief + note, dict(os.environ, FORGE_RALPH="1", **OBS["iter"].env())) == 75:
             sys.exit("tier4 infra failure (Z.ai quota or auth); Tier 2 shares that login, so not escalating")
         if not gates.doc_intact(wt, project, task):
             ledger.event(phase, "ralph", "fail", f"builder removed {doc}", project=project, task=task)
@@ -68,9 +98,22 @@ def main():
 
     def check():
         r = subprocess.run(["bash", "-lc", a.check], cwd=wt, capture_output=True, text=True, timeout=1800)
+        if OBS["iter"]:
+            OBS["iter"].end(passed=r.returncode == 0, exit_code=r.returncode, outcome="pass" if r.returncode == 0 else "fail")
+            OBS["iter"] = None
         return r.returncode == 0, (r.stdout + r.stderr)[-4000:]
 
     def judge(ok, out, learnings):
+        jspan = OBS["judge"] = events.start("ralph.judge", project, task, {"loop": OBS["loops"], "model": model}, parent=OBS["loop"])
+        v = judge_call(ok, out, learnings)
+        OBS["judge"] = None
+        jspan.end(verdict="pass" if v.passed else "fail", learnings=len(v.learnings), outcome="pass" if v.passed else "fail")
+        if OBS["loop"]:
+            OBS["loop"].end(verdict="pass" if v.passed and ok else "fail", loop=OBS["loops"], iteration=OBS["in_loop"])
+            OBS["loop"] = None
+        return v
+
+    def judge_call(ok, out, learnings):
         diff, _ = common.get_diff(a.base, cwd=wt, skip=(doc,))
         if common.scan(diff):
             sys.exit("FAIL: possible secrets on added diff lines; refusing to send the diff to the judge")
@@ -100,7 +143,23 @@ def main():
         print(f"tier4 PASS: {summary}", file=sys.stderr)
         return
     print(f"tier4 FAIL: {summary}; escalating to tier 2 with the learnings", file=sys.stderr)
-    sys.exit(run_build(2, ralph.escalation_brief(brief, out), {k: v for k, v in os.environ.items() if k != "FORGE_RALPH"}))
+    OBS["escalated"] = True
+    sys.exit(run_build(2, ralph.escalation_brief(brief, out), {**{k: v for k, v in os.environ.items() if k != "FORGE_RALPH"}, **OBS["step"].env()}))
 
 
-main()
+def run():
+    code = 0
+    try:
+        main()
+    except SystemExit as ex:
+        code = ex.code if isinstance(ex.code, int) else (0 if ex.code is None else 1)
+        raise
+    except BaseException:
+        code = 1
+        raise
+    finally:
+        obs_end(code)
+
+
+if __name__ == "__main__":
+    run()

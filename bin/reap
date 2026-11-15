@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""forge reaper: list and kill processes a Forge run left behind. Fails OPEN: always exits 0.
+
+usage: reap [--task ID] [--json]          # list orphans: marked processes whose owner script is dead
+       reap --kill [--task ID] [--grace S] # SIGTERM, wait, SIGKILL them; one proc.reaped event per program
+--task limits it to processes whose cwd is in that Task's worktree (a path component equal to the id or ending in -<id>).
+Only processes carrying FORGE_RUN_ID (set by bin/build, bin/review, bin/ralph, bin/runner) are ever touched, and only this user's.
+"""
+import argparse, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, reap
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--kill", action="store_true")
+    ap.add_argument("--task")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--grace", type=float, default=reap.GRACE_S)
+    a = ap.parse_args()
+    found = reap.find(orphans_only=True, task=a.task)
+    if a.kill:
+        n = reap.reap_run(None, "orphan", found=found, grace=a.grace)
+        if not a.json:
+            print(f"reap: killed {n} orphan process(es)")
+    if a.json:
+        print(json.dumps(found))
+    elif not a.kill:
+        for m in found:
+            print(f"{m['pid']:>7}  {int(m['elapsed_s'] // 60):>4} min  {m['cmd']:<12} {m['run_id']}  {m['cwd']}")
+        if not found:
+            print("no orphan processes")
+
+
+try:
+    main()
+except SystemExit as e:
+    if isinstance(e.code, int) and e.code == 2:
+        raise
+except Exception as ex:
+    common.log_error("reap", ex)
+    print(f"reap: error logged (fail-open): {common.redact(ex, 120)}", file=sys.stderr)
+sys.exit(0)
