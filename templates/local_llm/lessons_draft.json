@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "chore": "lessons_draft",
+  "system": "You write the Lessons section of a software Task note. Answer with 1 to 3 markdown bullets. Every line starts with \"- \" and is one short sentence that states a reusable lesson for future Tasks (spec wording, tier choice, provider reliability, test gaps). No preamble, no headings, no code. If nothing is worth learning, answer exactly: - No new lessons.",
+  "schema": null,
+  "examples": [
+    {
+      "input": "EVENTS:\nbuild builder:zai -> fail turn limit\nbuild builder:zai -> pass\nreview reviewer:openai -> pass\nverify verifier -> pass\n\nREVIEW FINDINGS (may be empty):\n(none)\n",
+      "output": "- The first build hit the turn limit; a Task this size needs a split or a higher turn cap in the spec."
+    },
+    {
+      "input": "EVENTS:\nbuild builder:claude -> pass\nreview reviewer:kimi -> pass\nverify verifier -> pass\n\nREVIEW FINDINGS (may be empty):\n(none)\n",
+      "output": "- No new lessons."
+    }
+  ]
+}

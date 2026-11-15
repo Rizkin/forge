@@ -208,7 +208,7 @@ def lessons_stale(cfg, project, task, run):
 
 
 def draft_lessons(project, task, reviews_dir=None, timeout=90, run=None):
-    """Haiku via `claude -p` (Tier 1 route). Tokens are logged. Fail-open.
+    """The local model first (forgelib/local_llm.py), then Haiku via `claude -p` (Tier 1 route). Haiku tokens are logged. Fail-open.
     Writes nothing unless the Task still exists and `run` is still its current run: checked before the Haiku call
     and again just before writing (the call takes long enough for a cleanup or a new run to happen)."""
     try:
@@ -228,17 +228,21 @@ def draft_lessons(project, task, reviews_dir=None, timeout=90, run=None):
             rv = "(withheld: secret scan matched)"
         prompt = LESSONS_PROMPT.format(events="\n".join(ev)[:6000] or "(none)", reviews=rv[:9000] or "(none)")
         model = cfg.get("roles", {}).get("status_and_notes", "haiku")
-        rc, out, err = common.sh(["claude", "-p", prompt, "--output-format", "json", "--model", "haiku", "--tools", ""],
-                                 timeout=timeout, env=common.tier1_env())
-        usage = ledger.parse("cli:claude", out)
-        text = ledger.text_of("cli:claude", out) if rc == 0 else ""
+        if model == "local":
+            model = "haiku-5-5"
+        from . import local_llm
+        res = local_llm.run("lessons_draft", prompt, validate=local_llm.CHECKS["lessons_draft"], cfg=cfg, project=project, task=task,
+                            haiku_timeout=timeout, haiku_prompt=prompt)
+        text = res.value if isinstance(res.value, str) else ""
         why = lessons_stale(cfg, project, task, run)
         if why:
-            toks = sum((u.get("in") or 0) + (u.get("out") or 0) for u in usage)
+            toks = sum((u.get("in") or 0) + (u.get("out") or 0) for u in res.usage)
             common.log_error(f"lessons {project}/{task}", f"discarded after the call ({toks} tokens unlogged): {why}")
             return []
-        ledger.log("lessons", "lessons:haiku", "cli:claude", model=model, usage=usage, prompt=prompt, output=text,
-                   outcome="pass" if rc == 0 and text else "error", reason="" if rc == 0 else err, project=project, task=task)
+        if res.haiku_called:
+            ledger.log("lessons", "lessons:haiku", "cli:claude", model=model, usage=res.usage, prompt=prompt, output=res.text,
+                       outcome="pass" if res.rc == 0 and res.text else "error", reason="" if res.rc == 0 else res.err,
+                       project=project, task=task)
         bullets = [l.strip() for l in text.splitlines() if l.strip().startswith(("-", "*"))][:3]
         if bullets:
             common.write_atomic(lessons_path(project, task), "\n".join("- " + common.redact(b.lstrip("-* "), 300) for b in bullets) + "\n")

@@ -1,0 +1,418 @@
+"""Local chores route: small text jobs go to a local Ollama model first, then Haiku, then a plain template.
+
+    value, route = local_llm.chore("error_label", prompt, schema=SCHEMA, validate=check, template=None)
+    res = local_llm.run(...)      # same call, with Haiku usage for the ledger: res.value, res.route, res.usage, res.text, res.rc, res.err
+
+route is "local", "haiku" or "template". Never used for gates, review, verify, escalation or the G3 scan (E9): a test lists the
+only files allowed to import this module. Standard library only; every failure falls through, nothing here raises.
+
+Privacy: the model.call span carries names and numbers only. The decision log (decisions.jsonl) is the one place prompt and answer
+text is kept; it is redacted first, mode 600, kept to the last DECISIONS_MAX rows, and nothing ships or reads it but the review jobs.
+"""
+import fcntl, json, os, re, time, urllib.request
+from dataclasses import dataclass, field
+from . import common, events, ledger
+
+DEFAULT_URL = "http://127.0.0.1:11434"
+DECISIONS_MAX = 5000
+INPUT_CAP = 4000
+OUTPUT_CAP = 2000
+MAX_EXAMPLES = 6
+NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+TEMPLATES = os.path.join(common.FORGE, "templates", "local_llm")
+
+
+@dataclass
+class Result:
+    value: object = None
+    route: str = "template"
+    usage: list = field(default_factory=list)  # Haiku token rows, for the ledger
+    text: str = ""                              # Haiku reply text
+    rc: int = 0                                 # Haiku exit code
+    err: str = ""
+    haiku_called: bool = False
+    seconds: float = 0.0
+    model: str = ""
+
+
+@dataclass
+class _Local:
+    reached: bool = False   # the server answered with a body
+    ok: bool = False        # that answer parsed and passed the check
+    value: object = None
+    raw: str = ""
+    check: dict = field(default_factory=lambda: {"result": "fail", "rule": "unreached"})
+    seconds: float = 0.0
+    tokens_in: int = 0
+    tokens_out: int = 0
+
+
+# settings and the prompt store
+
+def settings(cfg=None):
+    """[local_llm] with defaults. A missing section means disabled, so the route is off until the config says otherwise."""
+    if cfg is None:
+        try:
+            cfg = common.load_cfg()
+        except Exception:
+            cfg = {}
+    s = cfg.get("local_llm") if isinstance(cfg, dict) else None
+    if not isinstance(s, dict):
+        return {"enabled": False}
+    try:
+        timeout = float(s.get("timeout_s", 20))
+    except (TypeError, ValueError):
+        timeout = 20.0
+    return {"enabled": bool(s.get("enabled", True)), "url": str(s.get("url") or DEFAULT_URL).rstrip("/"),
+            "model": str(s.get("model") or "lfm3"), "keep_alive": s.get("keep_alive", "30m"), "timeout_s": timeout}
+
+
+def _state_root():
+    return os.path.expanduser(os.environ.get("FORGE_STATE_DIR", "~/.local/state/forge"))
+
+
+def _read_prompt(path):
+    try:
+        with open(path) as f:
+            p = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(p, dict) or not isinstance(p.get("system"), str):
+        return None
+    ex = [e for e in p.get("examples") or [] if isinstance(e, dict) and isinstance(e.get("input"), str) and isinstance(e.get("output"), str)]
+    return {"version": p.get("version"), "system": p["system"], "examples": ex[:MAX_EXAMPLES],
+            "schema": p.get("schema") if isinstance(p.get("schema"), dict) else None}
+
+
+def load_prompt(name):
+    """The chore's live prompt: the state folder's active version if it loads, else Forge's templates/local_llm/<name>.json (v1)."""
+    none = {"version": None, "system": None, "examples": [], "schema": None}
+    if not isinstance(name, str) or not NAME.match(name):
+        return none
+    base = os.path.join(_state_root(), "local_llm", "prompts", name)
+    try:
+        with open(os.path.join(base, "active.json")) as f:
+            n = int(json.load(f)["version"])
+        p = _read_prompt(os.path.join(base, f"v{n}.json"))
+        if p:
+            p["version"] = n
+            return p
+    except Exception:
+        pass
+    return _read_prompt(os.path.join(TEMPLATES, name + ".json")) or none
+
+
+def _messages(stored, prompt):
+    msgs = [{"role": "system", "content": stored["system"]}] if stored["system"] else []
+    for e in stored["examples"]:
+        msgs += [{"role": "user", "content": e["input"]}, {"role": "assistant", "content": e["output"]}]
+    return msgs + [{"role": "user", "content": prompt}]
+
+
+# the checks, one per chore. Each returns True, or a short rule name when the answer is not acceptable.
+
+HH_MM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def check_lessons(value, **ctx):
+    if not isinstance(value, str):
+        return "not text"
+    lines = [l for l in value.splitlines() if l.strip()]
+    if not lines:
+        return "empty"
+    if len(lines) > 15:
+        return "more than 15 lines"
+    for line in lines:
+        s = line.strip()
+        if not s.startswith(("- ", "* ")):
+            return "not a bullet"
+        if common.redact(s) != " ".join(s.split()):
+            return "redact pass changes the text"
+    return True
+
+
+def check_error_label(value, **ctx):
+    if not isinstance(value, dict):
+        return "not an object"
+    return True if value.get("class") in events.ERROR_CLASSES else "label not in ERROR_CLASSES"
+
+
+def check_quota_reset(value, **ctx):
+    if not isinstance(value, dict) or "reset" not in value:
+        return "missing reset"
+    r = value["reset"]
+    return True if r is None or (isinstance(r, str) and HH_MM.match(r)) else "reset is not HH:MM"
+
+
+def check_status_line(value, task=None, stage=None, **ctx):
+    line = value.get("line") if isinstance(value, dict) else None
+    if not isinstance(line, str) or not line.strip():
+        return "no line"
+    if len(line) > 120:
+        return "longer than 120 characters"
+    if task and task not in line:
+        return "does not name the task"
+    if stage and stage not in line:
+        return "does not name the stage"
+    return True
+
+
+def check_task_note_status(value, **ctx):
+    if not isinstance(value, dict) or not value:
+        return "not an object"
+    if set(value) - {"stage", "progress"}:
+        return "key not allowed"
+    if any(not isinstance(v, str) or not v.strip() or len(v) > 120 for v in value.values()):
+        return "bad value"
+    return True
+
+
+CHECKS = {"lessons_draft": check_lessons, "error_label": check_error_label, "quota_reset": check_quota_reset,
+          "status_line": check_status_line, "task_note_status": check_task_note_status}
+
+
+def _check(validate, value):
+    """(result dict for the decision log, passed)."""
+    if validate is None:
+        return {"result": "pass", "rule": "none"}, True
+    try:
+        r = validate(value)
+    except Exception:
+        return {"result": "fail", "rule": "exception"}, False
+    if r is True or r is None:
+        return {"result": "pass", "rule": "ok"}, True
+    return {"result": "fail", "rule": common.redact(r, 80) if isinstance(r, str) and r else "validate"}, False
+
+
+# the local call
+
+def _count(d, key):
+    v = d.get(key)
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _ask_local(s, prompt, schema, validate, stored):
+    out = _Local()
+    body = {"model": s["model"], "messages": _messages(stored, prompt), "stream": False, "think": False,
+            "keep_alive": s["keep_alive"], "options": {"temperature": 0, "num_ctx": 8192}}
+    if schema:
+        body["format"] = schema
+    t0 = time.monotonic()
+    try:
+        req = urllib.request.Request(s["url"] + "/api/chat", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=s["timeout_s"]) as r:
+            d = json.load(r)
+    except Exception:
+        out.seconds = time.monotonic() - t0
+        return out
+    out.seconds = time.monotonic() - t0
+    content = d.get("message", {}).get("content") if isinstance(d, dict) and isinstance(d.get("message"), dict) else None
+    if not isinstance(content, str):
+        out.check = {"result": "fail", "rule": "shape"}
+        return out
+    out.reached, out.raw = True, content
+    out.tokens_in, out.tokens_out = _count(d, "prompt_eval_count"), _count(d, "eval_count")
+    value = content.strip()
+    if schema:
+        try:
+            value = json.loads(content)
+        except ValueError:
+            out.check = {"result": "fail", "rule": "json"}
+            return out
+    out.check, out.ok = _check(validate, value)
+    out.value = value if out.ok else None
+    return out
+
+
+# the Haiku fallback
+
+def _json_in(text):
+    try:
+        return json.loads(text.strip())
+    except ValueError:
+        pass
+    i = text.find("{")
+    if i < 0:
+        return None
+    try:
+        return json.JSONDecoder().raw_decode(text, i)[0]
+    except ValueError:
+        return None
+
+
+def _ask_haiku(prompt, schema, timeout, res, validate=None):
+    res.haiku_called = True
+    try:
+        rc, out, err = common.sh(["claude", "-p", prompt, "--output-format", "json", "--model", "haiku", "--tools", ""],
+                                 timeout=timeout, env=common.tier1_env())
+        res.rc, res.err = rc, err
+        res.usage = ledger.parse("cli:claude", out)
+        res.text = ledger.text_of("cli:claude", out) if rc == 0 else ""
+    except Exception as ex:
+        res.rc, res.err = 1, f"{type(ex).__name__}: {ex}"
+        return False
+    if not res.text.strip():
+        return False
+    if schema:
+        value = _json_in(res.text)
+        if not isinstance(value, dict) or not _check(validate, value)[1]:
+            return False
+        res.value = value
+    else:
+        res.value = res.text
+    return True
+
+
+# the decision log
+
+def decisions_path():
+    return os.path.join(_state_root(), "local_llm", "decisions.jsonl")
+
+
+def _rotate(path):
+    with open(path) as f:
+        lines = f.readlines()
+    if len(lines) <= DECISIONS_MAX:
+        return
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.writelines(lines[-DECISIONS_MAX:])
+    os.replace(tmp, path)
+
+
+def _append_decision(row):
+    base = _state_root()
+    if common.in_git_worktree(base):
+        raise PermissionError("decision log refuses to write inside a git worktree")
+    d = os.path.join(base, "local_llm")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    path = decisions_path()
+    lock = os.open(os.path.join(d, ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as f:
+            f.write(json.dumps(row, separators=(",", ":")) + "\n")
+        os.chmod(path, 0o600)
+        _rotate(path)
+    finally:
+        os.close(lock)
+
+
+def _record(name, stored, prompt, local, route):
+    try:
+        _append_decision({"ts": common.iso(), "chore": name, "prompt_version": f"v{stored['version']}" if stored["version"] else "none",
+                          "input": common.redact(prompt, INPUT_CAP), "output": common.redact(local.raw, OUTPUT_CAP),
+                          "check": local.check, "route_used": route, "seconds": round(local.seconds, 3), "truth": None})
+    except Exception as ex:
+        common.log_error("local_llm.decision", ex)
+
+
+# the health probe, for bin/checks
+
+def _get_json(url, timeout):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.load(r)
+
+
+def probe(s, limit_s=2.0, warm_timeout=30.0):
+    """(pass | fail | skip, detail): the server answers, the model is pulled, and a 1-token call returns within limit_s.
+    One untimed warm-up call comes first: a model that was unloaded needs seconds to load, and the route pays that once."""
+    if not s.get("enabled"):
+        return "skip", "[local_llm] is off or missing"
+    try:
+        tags = _get_json(s["url"] + "/api/tags", 5)
+        names = {m.get("name") for m in tags.get("models", []) if isinstance(m, dict)}
+    except Exception:
+        return "fail", f"no answer from the server at {s['url']}"
+    if s["model"] not in names and s["model"] + ":latest" not in names:
+        return "fail", f"model {s['model']} is not pulled"
+    body = {"model": s["model"], "messages": [{"role": "user", "content": "Reply with: ok"}], "stream": False, "think": False,
+            "keep_alive": s["keep_alive"], "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 1}}
+
+    def call(timeout):
+        req = urllib.request.Request(s["url"] + "/api/chat", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        t0 = time.monotonic()
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            json.load(r)
+        return time.monotonic() - t0
+    try:
+        warm = call(warm_timeout)
+        took = call(max(limit_s * 5, 5))
+    except Exception:
+        return "fail", f"{s['model']} did not answer a 1-token call"
+    if took > limit_s:
+        return "fail", f"{s['model']} answered in {took:.2f} s, over the {limit_s:g} s limit"
+    return "pass", f"{s['model']} answers in {took:.2f} s (warm-up {warm:.1f} s)"
+
+
+# the route
+
+def run(name, prompt, *, schema=None, validate=None, template=None, haiku=True, cfg=None, project=None, task=None, haiku_timeout=90,
+        haiku_prompt=None):
+    """haiku_prompt: the text Haiku gets, verbatim. Default: the chore's stored system text, then `prompt` (the local model gets the
+    system text as its own message, so a caller's `prompt` may be just the data). A structured answer (schema given) from Haiku is
+    checked with `validate` too; free text from Haiku is the caller's to parse, as it always was."""
+    t0 = time.monotonic()
+    res = Result()
+    s = settings(cfg)
+    stored = load_prompt(name)
+    schema = schema if schema is not None else stored["schema"]
+    try:
+        span = events.start("model.call", project, task, {"node": name, "openinference.span.kind": "LLM"})
+    except Exception:
+        span = None
+    local = _Local()
+    tried_local = bool(s["enabled"])
+    try:
+        if tried_local:
+            local = _ask_local(s, prompt, schema, validate, stored)
+            if local.ok:
+                res.value, res.route, res.model = local.value, "local", s["model"]
+        if haiku_prompt is None:
+            haiku_prompt = (stored["system"] + "\n\n" + prompt) if stored["system"] else prompt
+        if res.route != "local" and haiku and _ask_haiku(haiku_prompt, schema, haiku_timeout, res, validate):
+            res.route, res.model = "haiku", "haiku"
+        if res.route not in ("local", "haiku"):
+            res.route, res.model = "template", ""
+            res.value = template() if callable(template) else template
+    except Exception as ex:
+        common.log_error(f"local_llm.run {name}", ex)
+        res.route, res.value = "template", None
+    res.seconds = time.monotonic() - t0
+    if local.reached:
+        _record(name, stored, prompt, local, res.route)
+    _close_span(span, res, local, s, tried_local)
+    return res
+
+
+def _close_span(span, res, local, s, tried_local):
+    if span is None:
+        return
+    try:
+        if res.route == "local":
+            tin, tout, outcome, provider = local.tokens_in, local.tokens_out, "pass", "ollama"
+        elif res.route == "haiku":
+            tin, tout = sum(u.get("in", 0) for u in res.usage), sum(u.get("out", 0) for u in res.usage)
+            outcome, provider = ("fallthrough" if tried_local else "pass"), "anthropic"
+        else:
+            tin = tout = 0
+            outcome, provider = "error", None
+        a = {"route": res.route, "outcome": outcome, "seconds": round(res.seconds, 3)}
+        if res.model:
+            a.update({"model": res.model, "llm.model_name": res.model, "llm.provider": provider})
+            a.update({"tokens_in": tin, "tokens_out": tout, "llm.token_count.prompt": tin, "llm.token_count.completion": tout,
+                      "llm.token_count.total": tin + tout})
+        span.end(**a)
+    except Exception as ex:
+        common.log_error("local_llm.span", ex)
+
+
+def chore(name, prompt, *, schema=None, validate=None, template=None, haiku=True, cfg=None, project=None, task=None, haiku_timeout=90,
+          haiku_prompt=None):
+    """(value, route). value is None when every route failed and there was no template."""
+    r = run(name, prompt, schema=schema, validate=validate, template=template, haiku=haiku, cfg=cfg, project=project, task=task,
+            haiku_timeout=haiku_timeout, haiku_prompt=haiku_prompt)
+    return r.value, r.route

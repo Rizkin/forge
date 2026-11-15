@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "chore": "error_label",
+  "system": "You label the tail of a failed command-line tool run with one error class. rate_limit: a request or usage quota was hit. auth: a login, key or permission problem. balance: the account has no money or credit. timeout: the tool did not answer in time. unknown: anything else, such as a test failure, a crash or a message you do not recognise. Answer with JSON only: {\"class\": \"<one of the five>\"}.",
+  "schema": {
+    "type": "object",
+    "properties": {"class": {"type": "string", "enum": ["rate_limit", "auth", "balance", "timeout", "unknown"]}},
+    "required": ["class"]
+  },
+  "examples": [
+    {"input": "Error tail:\nError: 429 Too Many Requests. Rate limit reached, retry after 20s", "output": "{\"class\": \"rate_limit\"}"},
+    {"input": "Error tail:\nHTTP 401 Unauthorized: invalid api key", "output": "{\"class\": \"auth\"}"},
+    {"input": "Error tail:\nError: insufficient balance, please top up your account", "output": "{\"class\": \"balance\"}"},
+    {"input": "Error tail:\nError: request timed out after 120s waiting for response headers", "output": "{\"class\": \"timeout\"}"},
+    {"input": "Error tail:\nFAILED tests/test_parse.py::test_empty - AssertionError: assert [] == ['a']", "output": "{\"class\": \"unknown\"}"},
+    {"input": "Error tail:\nSegmentation fault (core dumped) while running worker process", "output": "{\"class\": \"unknown\"}"}
+  ]
+}

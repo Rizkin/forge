@@ -347,6 +347,18 @@ quick = true
 fix = ["Check your Claude plan includes Opus; otherwise set [roles].judgment to an available model."]
 
 [[check]]
+id = "local-llm"
+category = "provider"
+level = "optional"
+for = "small text chores (lessons draft, error label) on the local model; without it they use Haiku"
+how = "command"
+run = "[local_llm] on: the Ollama server answers, the model is pulled, a 1-token call returns in under 2 s after one warm-up call"
+quick = false
+fix = ["Start the Ollama app on Windows (tray icon); it also starts from the Startup folder at login.",
+       "ollama pull lfm3 (set [local_llm].model if you use another model).",
+       "Or set [local_llm].enabled = false; chores then go straight to Haiku."]
+
+[[check]]
 id = "model-haiku"
 category = "provider"
 level = "optional"

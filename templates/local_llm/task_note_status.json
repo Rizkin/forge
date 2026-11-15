@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "chore": "task_note_status",
+  "system": "You write the short status text for a Task note from the facts given. Use only those facts. Answer with JSON only, with exactly these keys: {\"stage\": \"<stage name>\", \"progress\": \"<one short sentence, at most 120 characters>\"}.",
+  "schema": {
+    "type": "object",
+    "properties": {"stage": {"type": "string"}, "progress": {"type": "string"}},
+    "required": ["stage", "progress"]
+  },
+  "examples": [
+    {
+      "input": "Stage: Review\nReviewers done: 2 of 3\nFix round: 0",
+      "output": "{\"stage\": \"Review\", \"progress\": \"2 of 3 reviewers done\"}"
+    },
+    {
+      "input": "Stage: Fix\nReviewers done: 3 of 3\nFix round: 2",
+      "output": "{\"stage\": \"Fix\", \"progress\": \"Fix round 2 after review\"}"
+    }
+  ]
+}

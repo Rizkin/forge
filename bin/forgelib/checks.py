@@ -615,6 +615,12 @@ def c_dataview(ctx):
     return R("pass", "installed") if os.path.isdir(d) else R("fail", "Dataview not installed", "Obsidian > Community plugins > Dataview")
 
 
+def c_local_llm(ctx):
+    from . import local_llm
+    res, detail = local_llm.probe(local_llm.settings(ctx.cfg))
+    return R(res, detail, "Start the Ollama app (Windows tray) or `ollama pull lfm3`; the route falls back to Haiku meanwhile" if res == "fail" else "")
+
+
 def c_skills_store(ctx):
     store = skills.settings(ctx.cfg)["store"]
     try:
@@ -642,7 +648,7 @@ IMPL = {
     "tier4-zai": lambda ctx: c_tier2(ctx, "tier4-zai"),
     "tier3-opencode": c_opencode, "tier3-command-code": c_command_code, "bubblewrap": c_bubblewrap,
     "playwright": c_bin("playwright", "Warning only. The first time a UI project needs it, forge asks before installing; declined = scripted manual check"), "bun": c_bin("bun", "needed by bin/watch-pr"),
-    "dataview": c_dataview, "skills-store": c_skills_store,
+    "dataview": c_dataview, "skills-store": c_skills_store, "local-llm": c_local_llm,
     "model-opus": lambda ctx: via_ping(ctx, "claude-opus", ["CLAUDE_CODE_OAUTH_TOKEN"]),
     "model-haiku": lambda ctx: via_ping(ctx, "claude-haiku", ["CLAUDE_CODE_OAUTH_TOKEN"]),
 }

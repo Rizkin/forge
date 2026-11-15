@@ -126,6 +126,20 @@ def obs_call_start(route, model, tier, attempt, heartbeats=False):
         return events.Span("model.call", "_", "_", "0" * 32, "0" * 16, None)
 
 
+def local_label(text):
+    """A label for a failure text the regex classes call `unknown`. Local model only, never Haiku (the failure may be the quota); any problem keeps `unknown`."""
+    try:
+        from forgelib import local_llm
+        schema = {"type": "object", "properties": {"class": {"type": "string", "enum": list(events.ERROR_CLASSES)}}, "required": ["class"]}
+        value, _ = local_llm.chore("error_label", "Error tail:\n" + str(text)[:600], schema=schema, validate=local_llm.CHECKS["error_label"],
+                                   haiku=False, project=OBS["project"], task=OBS["task"])
+        got = value.get("class") if isinstance(value, dict) else None
+        return got if got in events.ERROR_CLASSES else "unknown"
+    except Exception as ex:
+        common.log_error("build.local_label", ex)
+        return "unknown"
+
+
 def obs_call_end(seg, route, model, rc, why, raw_text, outcome, res=None):
     """Close a model.call span with its token counts, exit code, outcome and which limit (if any) ended it; record failures."""
     try:
@@ -145,7 +159,9 @@ def obs_call_end(seg, route, model, rc, why, raw_text, outcome, res=None):
         seg.end(**a)
         if why:
             cls = events.error_class(why)
-            base = {k: v for k, v in {"route": route, "model": model}.items() if v}
+            if cls == "unknown":
+                cls = local_label(why)
+            base ={k: v for k, v in {"route": route, "model": model}.items() if v}
             events.point("call.failed", OBS["project"], OBS["task"], {**base, "exit_code": rc, "error_class": cls}, parent=OBS["step"])
             if cls in ("rate_limit", "balance"):
                 events.point("quota.limit_hit", OBS["project"], OBS["task"], {**base, "error_class": cls}, parent=OBS["step"])

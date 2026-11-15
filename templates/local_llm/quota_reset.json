@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "chore": "quota_reset",
+  "system": "You read the message of a usage limit and give the local time when it resets, as 24-hour HH:MM. Convert am and pm to 24-hour time and ignore the time zone name. If the message gives no reset time of day, answer null. Answer with JSON only: {\"reset\": \"HH:MM\"} or {\"reset\": null}.",
+  "schema": {
+    "type": "object",
+    "properties": {"reset": {"type": ["string", "null"]}},
+    "required": ["reset"]
+  },
+  "examples": [
+    {"input": "Message:\nClaude AI usage limit reached. Your limit will reset at 2:30 pm (Asia/Kolkata)", "output": "{\"reset\": \"14:30\"}"},
+    {"input": "Message:\n5-hour limit reached - resets 7pm", "output": "{\"reset\": \"19:00\"}"},
+    {"input": "Message:\nusage limit reached, resets 14:30", "output": "{\"reset\": \"14:30\"}"},
+    {"input": "Message:\nRate limit reached, retry in 20 seconds", "output": "{\"reset\": null}"}
+  ]
+}
