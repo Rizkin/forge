@@ -50,6 +50,16 @@ review_rounds: 0     # distinct reviewer attempts (one per bin/review run)
 idle_min: 0          # ESTIMATE of minutes nobody worked: gaps over 20 min between ledger rows, minus 20 each. Rows are written when a step ends and the longest builder run seen was 14 minutes, so a long run can read as idle
 spend_warning: false # cost_usd > [telemetry].spend_warn_usd; board shows ⚠ $x. Never pauses work.
 ```
+Scheduler fields (written by `bin/lanes` and `bin/runner` through the vault's hash guard, read by `forgelib/vault.py:lane_fields`; a wrong shape counts as the default):
+```
+needs_user: false        # true = a person must decide; the scheduler never launches, relaunches, recovers or escalates it
+escalations: 0           # Opus escalations spent (0 or 1); counted before the call, so a crash cannot grant a second
+lane_relaunches: 0       # times a runner that died mid-Task was started again (hard block at 2)
+data_gate: ""            # a project marker, never a path: the Task writes a data gate that `[lanes.<project>].gate_check` reads
+wave: 1                  # free-form planning label; shown, never acted on
+pr_merged: ""            # set by the project when the PR merged outside Forge
+```
+
 A Task body must work as a cold start: parent Story and Epic, acceptance criteria, `blocked_by`, test seam, tier with reason.
 
 Telemetry: `bin/telemetry` keeps a block between `<!-- forge:telemetry … -->` markers at the end of the Task note with three folded callouts: `> [!abstract]- Usage` (tokens and $ per phase/model; `~` = estimated), `> [!warning]- Failures and iterations` (failed, errored and fallthrough calls; verifier verdicts), `> [!note]- Lessons` (≤3 bullets, drafted by Haiku at Task end; its tokens are logged). The raw ledger lives in `~/.local/state/forge/usage/`, never in a repo, the vault or a PR body. Roll-ups (per Epic, per project, top 5 Tasks) are Dataview queries on these fields.

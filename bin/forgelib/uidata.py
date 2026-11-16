@@ -1,7 +1,8 @@
-"""The JSON behind `bin/ui`: board, live view, Task detail, orchestration, roles, history, activity. Read-only, standard library only.
+"""The JSON behind `bin/ui`: board, live view, Task detail, orchestration, roles, history, activity. Standard library only.
 
 Every function takes a `Ctx` and a project name and returns a plain dict. Vault notes contribute frontmatter and titles only; the spool,
-runner state and ledger go through the filters in uispool.py. Nothing here writes anything.
+runner state and ledger go through the filters in uispool.py. Reading never writes anything; the UI's writes are in uiwrite.py, and the
+only thing here that writes is `activity_append`.
 """
 import json, os, re, time, urllib.request
 from . import common, events, ledger, orchestration as orch, stack, uiroles, uispool, vault
@@ -348,7 +349,8 @@ def task(ctx, project, tid):
     return {"project": project, "task": row, "runner": ({k: v for k, v in st.items() if k != "mtime"} if st else None), "timeline": timeline, "points": points,
             "tool_calls": sum(1 for r in timeline if r["name"].startswith("tool.")), "node_runs": len(attempts),
             "retries": max([int(r["attrs"].get("attempt", 1)) - 1 for r in attempts] + [0]),
-            "traces": traces, "phoenix_url": ctx.phoenix_url(project, traces[-1]) if traces else None, "controls": {"enabled": False, "label": "slice 2"}}
+            "traces": traces, "phoenix_url": ctx.phoenix_url(project, traces[-1]) if traces else None, "controls": {"enabled": True},
+            "note_sha": vault.sha256_file(n["path"])}
 
 
 # ---------------------------------------------------------------- orchestration, planned vs actual
@@ -509,7 +511,7 @@ def projects(ctx):
         notes = _notes(ctx, name)
         out.append({"name": name, "tasks": sum(1 for n in notes if n["fm"].get("type") == "task"),
                     "has_roles": any(n["rel"] == "Roles.md" for n in notes), "has_orchestration": any(n["rel"] == "Orchestration.md" for n in notes)})
-    return {"projects": out, "read_only": True, "now": ctx.now()}
+    return {"projects": out, "read_only": False, "now": ctx.now()}
 
 
 def activity_path():
@@ -517,7 +519,7 @@ def activity_path():
 
 
 def activity_append(action, target="", outcome="ok"):
-    """The only thing this server writes: its own start and stop (and, in slice 2, every UI write). No content, ever."""
+    """The server's own log: its start and stop, and every write the UI makes (action, target, outcome: names only). No content, ever."""
     try:
         p = activity_path()
         os.makedirs(os.path.dirname(p), exist_ok=True)

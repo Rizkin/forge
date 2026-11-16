@@ -192,6 +192,14 @@ def find_task_note(cfg, project, task):
     return None
 
 
+def lane_fields(fm):
+    """The scheduler's Task fields with their defaults (reference/vault.md, "Scheduler fields"): needs_user, escalations, lane_relaunches,
+    data_gate, wave, pr_merged. A value of the wrong shape counts as the default."""
+    num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0  # noqa: E731
+    return {"needs_user": fm.get("needs_user") is True, "escalations": num(fm.get("escalations")), "lane_relaunches": num(fm.get("lane_relaunches")),
+            "data_gate": str(fm.get("data_gate") or ""), "wave": fm.get("wave"), "pr_merged": fm.get("pr_merged")}
+
+
 def vault_write_guarded(cfg, rel, text, expect_sha):
     """Write a note only if it is still exactly what the caller read: re-read, compare sha256, refuse on mismatch.
     `expect_sha` None means the note must not exist yet. An existing note's CRLF line endings are kept."""

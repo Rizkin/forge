@@ -12,16 +12,18 @@ import copy, hashlib, json, os, re
 from . import common, vault
 
 LEVELS = ("global", "project", "task")
-TOP = {"v", "lanes", "tier_caps", "project_gates", "nodes", "patch", "confirm_remove_hard_gate"}
+TOP = {"v", "lanes", "lanes_after_limit", "tier_caps", "project_gates", "nodes", "patch", "confirm_remove_hard_gate"}
 COMMON = {"id", "kind", "label"}
 KINDS = {
-    "Build": {"agent", "max_turns", "skills", "when"},
+    "Doc": {"agent", "when"},
+    "Brief": {"when"},
+    "Build": {"agent", "max_turns", "skills", "retry_incomplete_turns", "when"},
     "Ralph": {"runs", "loops", "judge_model", "takeover_tier", "when"},
     "Check": {"command", "on_fail", "when"},
     "Review": {"reviewers", "max_reviewers", "severity_gate", "when"},
     "Fix": {"agent", "max_rounds", "max_rounds_spike", "loop_to", "when"},
     "Verify": {"agent", "verify_skills", "on_fail", "on_fail_after_cap", "when"},
-    "PR": {"when"},
+    "PR": {"blast_radius", "when"},
     "CI": {"on_fail_after_cap", "when"},
     "Merge": {"method", "when"},
     "Gate": {"gate", "when"},
@@ -32,7 +34,9 @@ SEVERITY = ("blocker", "major", "minor")
 METHODS = ("squash", "merge", "rebase")
 ON_FAIL = ("fix", "stop", "hard_stop", "continue")
 AFTER_CAP = ("hard_stop", "continue")
-AGENT = {"tier", "route", "model"}
+AGENT = {"tier", "route", "model", "tool_by_tier"}
+BLAST = ("opus", "off")
+RETRY_TURNS = (80, 400)
 FIX_CAP, FIX_CAP_SPIKE = 3, 1
 ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 HARD = "set confirm_remove_hard_gate to change it"
@@ -69,6 +73,15 @@ def _check_node(n, prior, all_ids, problems):
         a = n["agent"]
         if not isinstance(a, dict) or set(a) - AGENT:
             p(f"agent must be an object with only {', '.join(sorted(AGENT))}")
+        elif "tool_by_tier" in a and not (isinstance(a["tool_by_tier"], dict) and all(
+                k in ("1", "2", "3", "4") and isinstance(v, str) and v for k, v in a["tool_by_tier"].items())):
+            p("agent.tool_by_tier must map a tier (1 to 4) to a tool name")
+    if "retry_incomplete_turns" in n:
+        r = n["retry_incomplete_turns"]
+        if not (isinstance(r, int) and not isinstance(r, bool) and RETRY_TURNS[0] <= r <= RETRY_TURNS[1]):
+            p(f"retry_incomplete_turns must be an integer from {RETRY_TURNS[0]} to {RETRY_TURNS[1]}")
+    if kind == "PR" and n.get("blast_radius") is not None and n["blast_radius"] not in BLAST:
+        p(f"blast_radius '{n['blast_radius']}' not one of {', '.join(BLAST)}")
     if "max_turns" in n:
         mt = n["max_turns"]
         if not (_pos(mt) or (isinstance(mt, dict) and mt and all(_pos(v) for v in mt.values()))):
@@ -119,6 +132,8 @@ def validate(doc):
         out.append(f"unsupported version {doc.get('v')!r} (this Forge reads version 1)")
     if "lanes" in doc and not (_pos(doc["lanes"]) and doc["lanes"] <= 32):
         out.append("lanes must be an integer from 1 to 32")
+    if "lanes_after_limit" in doc and not (_pos(doc["lanes_after_limit"]) and doc["lanes_after_limit"] <= 32):
+        out.append("lanes_after_limit must be an integer from 1 to 32")
     caps = doc.get("tier_caps", {})
     if not isinstance(caps, dict):
         out.append("tier_caps must be an object")
@@ -143,6 +158,12 @@ def validate(doc):
             prior.append(n["id"])
             ids.append(n)
     kinds = [n.get("kind") for n in ids]
+    first_build = next((i for i, k in enumerate(kinds) if k in ("Build", "Ralph")), None)
+    for k in ("Brief", "Doc"):  # what a builder reads must exist before the first builder node
+        if k in kinds and first_build is not None and kinds.index(k) > first_build:
+            out.append(f"the {k} node must come before the Build and Ralph nodes")
+    if "Brief" in kinds and "Doc" in kinds and kinds.index("Brief") < kinds.index("Doc"):
+        out.append("the Doc node must come before the Brief node")
     if "Merge" in kinds and "Verify" not in kinds[:kinds.index("Merge")]:
         out.append("no Verify node before Merge: nothing may merge unverified (reference/merge-safety.md)")
     hard = []
@@ -175,7 +196,7 @@ def merge(levels):
         if lv is None:
             continue
         name = LEVELS[i] if i < len(LEVELS) else f"level {i}"
-        for k in ("v", "lanes", "project_gates"):
+        for k in ("v", "lanes", "lanes_after_limit", "project_gates"):
             if k in lv:
                 base[k] = copy.deepcopy(lv[k])
         if isinstance(lv.get("tier_caps"), dict):
@@ -234,7 +255,7 @@ def _agent_text(n):
 
 def _agent_cell(n):
     k = n.get("kind")
-    if k in ("Build", "Fix", "Verify"):
+    if k in ("Build", "Fix", "Verify", "Doc"):
         t = _agent_text(n)
     elif k == "Ralph":
         t = f"{n.get('runs', '?')} runs x {n.get('loops', '?')} loops, judge {n.get('judge_model', '?')}, then Tier {n.get('takeover_tier', '?')}"

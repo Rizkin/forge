@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""forge scheduler: runs a project's Tasks, up to `lanes` at a time, each in its own `bin/runner`. No model chooses what runs next.
+
+usage: lanes start       --project P     # run until drained; one scheduler per project (a lock)
+       lanes stop        --project P     # write the stop flag: no new launches, running Tasks finish, the scheduler exits
+       lanes drain       --project P     # the same, through the inbox
+       lanes status      --project P     # the status note the scheduler keeps; says so when no scheduler runs
+       lanes check-gates --project P     # one pass of the data-gate check (reopen failed gates); refuses while a scheduler runs
+Settings: the orchestration (lanes, lanes_after_limit, tier_caps) and Forge config `[lanes.<project>]`: repo, base, workspace
+("worktree", default, or "clones" with clones_root), check, gate_check (argv), env_allow, task_timeout_s.
+Commands from the UI or chat arrive in $FORGE_STATE_DIR/lanes/<project>/inbox/ (kill, pause, resume, relaunch, tier, gate, stop, drain).
+`bin/checks` runs at start and every 6 hours; a failure stops new launches (idle reason checks_failed). Runners outlive a stopped
+scheduler; the next `start` takes them over.
+Exit 0 = drained, 1 = refused (another scheduler, bad config).
+"""
+import argparse, fcntl, os, signal, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, lanes, ledger
+
+
+def lock_path(project):
+    return os.path.join(common.state_dir("lanes", ledger.safe(project)), "lock")
+
+
+def hold_lock(project):
+    fd = os.open(lock_path(project), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", choices=("start", "stop", "drain", "status", "check-gates"))
+    ap.add_argument("--project", required=True)
+    a = ap.parse_args()
+    try:
+        cfg = common.load_cfg()
+    except OSError as ex:
+        sys.exit(f"FAIL: cannot read the Forge config: {ex}")
+    status_path = os.path.join(common.vault_forge(cfg), a.project, "lanes", "_status.md")
+    stop_rel = f"{a.project}/lanes/_stop"
+    if a.cmd == "stop":
+        common.vault_write(cfg, stop_rel, "")
+        print("stop flag written: no new launches; the scheduler exits when the running Tasks finish")
+        return
+    if a.cmd == "drain":
+        lanes.send(a.project, "drain", by="chat")
+        print("drain sent")
+        return
+    if a.cmd == "status":
+        fd = hold_lock(a.project)
+        if fd is not None:
+            os.close(fd)
+            print("no scheduler is running for this project")
+        if os.path.exists(status_path):
+            print(open(status_path).read(), end="")
+        return
+    if not (cfg.get("lanes", {}).get(a.project) or {}).get("repo"):
+        sys.exit(f"FAIL: no [lanes.{a.project}] repo in the Forge config")
+    fd = hold_lock(a.project)
+    if fd is None:
+        sys.exit("FAIL: a scheduler is already running for this project")
+    L = lanes.Lanes(a.project, cfg)
+    if a.cmd == "check-gates":
+        L.check_gates(L.tasks())
+        L.save()
+        print("gates checked")
+        return
+    flag = os.path.join(common.vault_forge(cfg), stop_rel)
+    if os.path.exists(flag):
+        os.remove(flag)  # a stale flag from the last stop
+    done = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: done.append(sig))
+    print(f"scheduler for {a.project} started (pid {os.getpid()})", flush=True)
+    last_tick = 0.0
+    while not done:
+        if time.time() - last_tick >= lanes.TICK_S:
+            try:
+                L.tick()
+            except Exception as ex:  # one bad pass must not stop the other lanes
+                common.log_error("lanes.tick", ex)
+            last_tick = time.time()
+            if L.stopped and not L.active():
+                break
+        else:
+            try:
+                L.process_inbox()
+            except Exception as ex:
+                common.log_error("lanes.inbox", ex)
+        time.sleep(lanes.INBOX_S)
+    L.save()
+    print("scheduler exiting" + (" (signal; running Tasks keep going)" if done else " (drained)"), flush=True)
+
+
+main()

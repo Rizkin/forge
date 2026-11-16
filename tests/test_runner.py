@@ -1,8 +1,10 @@
+import atexit, shutil
 import json, os, signal, subprocess, sys, tempfile, textwrap, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "bin")
 TMP = tempfile.mkdtemp(prefix="forge-runner-test-")
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)  # the suite left about 30 MB behind per run
 os.environ["FORGE_STATE_DIR"] = os.path.join(TMP, "state")
 for k in ("FORGE_PROJECT", "FORGE_TASK", "FORGE_PHASE", "FORGE_RALPH"):
     os.environ.pop(k, None)

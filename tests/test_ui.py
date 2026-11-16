@@ -1,3 +1,4 @@
+import atexit, shutil
 import hashlib, http.client, json, os, signal, socket, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -6,6 +7,7 @@ sys.path.insert(0, BIN)
 from forgelib import events, uidata, uiroles, uiserver, uispool  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="forge-ui-test-")
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)  # the suite left about 30 MB behind per run
 NOW = 1_800_000_000.0
 PROOF_ROLES = os.path.expanduser("~/forge-v2-proof/vault/Forge/ai-agents-compendium/Roles.md")
 MARKERS = ["SECRET BODY MARKER", "SECRET_BRIEF", "SECRET_WT", "SECRET_CMD", "SECRET NOTE TEXT", "SECRET REASON TEXT", "SECRET_PROMPT"]
@@ -178,7 +180,7 @@ class Base(unittest.TestCase):
 class Board(Base):
     def test_projects_lists_the_project_with_its_notes_flags(self):
         p = uidata.projects(self.ctx)
-        self.assertEqual(p["read_only"], True)
+        self.assertEqual(p["read_only"], False)
         self.assertEqual(p["projects"], [{"name": "proj", "tasks": 7, "has_roles": True, "has_orchestration": False}])
 
     def test_tasks_carry_frontmatter_fields_and_titles(self):
@@ -321,7 +323,7 @@ class TaskView(Base):
         bash = next(r for r in t["timeline"] if r["name"] == "tool.Bash")
         self.assertEqual((bash["depth"], bash["dur_s"], bash["attrs"].get("cmd"), bash["attrs"].get("ok")), (4, 60.0, "pytest", 0))  # task > node > step > call > tool
         self.assertEqual([p["name"] for p in t["points"]], ["call.failed", "quota.limit_hit"])
-        self.assertEqual(t["controls"], {"enabled": False, "label": "slice 2"})
+        self.assertEqual(t["controls"], {"enabled": True})
         self.assertEqual(t["task"]["title"], "First")
 
     def test_phoenix_link_uses_the_project_id_phoenix_gave(self):
@@ -582,10 +584,13 @@ class Server(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/skill?key=o/r:skills/v1")[0], 409)
         self.assertIn("error", json.loads(self.req("GET", "/api/nope")[2]))
 
-    def test_every_method_but_get_is_405(self):
+    def test_every_method_but_get_is_405_except_post_on_the_two_write_endpoints(self):
         for m in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"):
-            for path in ("/api/board?project=proj", "/api/command", "/"):
+            for path in ("/api/board?project=proj", "/api/command", "/api/task/fields", "/"):
                 code, hdr, _ = self.req(m, path, body=b"{}" if m in ("POST", "PUT", "PATCH") else None)
+                if m == "POST" and path in ("/api/command", "/api/task/fields"):
+                    self.assertEqual(code, 403, f"{m} {path}: a write with no token and no Origin is refused")
+                    continue
                 self.assertEqual(code, 405, f"{m} {path}")
                 self.assertEqual(hdr["Allow"], "GET")
 

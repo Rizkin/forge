@@ -1,4 +1,4 @@
-import copy, json, os, shutil, subprocess, sys, tempfile, unittest
+import re, copy, json, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -140,7 +140,10 @@ class BuildErrorLabel(Base):
             open(p, "w").write(body)
             os.chmod(p, 0o755)
         cfgfile = os.path.join(fake, "config.toml")
-        shutil.copy(common.CFG, cfgfile)
+        with open(common.CFG) as src:  # the real config may already have a [local_llm] table; two of them is invalid TOML
+            cfg_text = re.sub(r"(?ms)^\[local_llm\].*?(?=^\[|\Z)", "", src.read())
+        with open(cfgfile, "w") as dst:
+            dst.write(cfg_text)
         if local:
             with open(cfgfile, "a") as f:
                 f.write(f'\n[local_llm]\nenabled = true\nurl = "http://127.0.0.1:{self.fake.port}"\nmodel = "lfm3"\nkeep_alive = "30m"\ntimeout_s = 2\n')
@@ -253,8 +256,8 @@ class LocalLlmCheck(Base):
 
 class E9Guard(unittest.TestCase):
     """No gate, review, verify, escalation or G3 code path may call the local model: only these files mention the module."""
-    ALLOWED = {"bin/forgelib/local_llm.py", "bin/forgelib/render.py", "bin/build", "bin/forgelib/checks.py",
-               "tests/test_local_llm.py", "tests/test_local_llm_wiring.py"}
+    ALLOWED = {"bin/forgelib/local_llm.py", "bin/forgelib/render.py", "bin/build", "bin/forgelib/checks.py", "bin/forgelib/lanechores.py",
+               "tests/test_local_llm.py", "tests/test_local_llm_wiring.py", "tests/test_lane_chores.py"}
     CODE = (".py", ".sh", ".ts", ".js", "")
     FORBIDDEN_NAME = ("review", "verify", "gate", "runner", "ralph")
 

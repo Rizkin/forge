@@ -32,7 +32,39 @@ class Default(unittest.TestCase):
 
     def test_node_order_is_the_runner_order(self):
         ids = [n["id"] for n in base()["nodes"]]
-        self.assertEqual(ids, ["preflight", "build", "ralph", "check", "review", "fix", "verify", "pr", "ci", "g3", "merge"])
+        self.assertEqual(ids, ["preflight", "doc", "brief", "build", "ralph", "check", "review", "fix", "verify", "pr", "ci", "g3", "merge"])
+
+    def test_slice_2_additions_have_their_defaults(self):
+        d = base()
+        self.assertEqual(node(d, "build")["retry_incomplete_turns"], 160)
+        self.assertEqual(node(d, "pr")["blast_radius"], "opus")
+        self.assertEqual(d["lanes_after_limit"], 3)
+        self.assertEqual(node(d, "doc")["agent"], {"model": "opus"})
+
+    def test_doc_and_brief_must_come_before_the_builders(self):
+        d = base()
+        d["nodes"].append(d["nodes"].pop(1))  # doc to the end
+        self.assertTrue(has(refusals(d), "Doc node must come before"))
+        d = base()
+        d["nodes"].insert(1, d["nodes"].pop(2))  # brief before doc
+        self.assertTrue(has(refusals(d), "Doc node must come before the Brief"))
+
+    def test_retry_turns_and_blast_radius_and_tool_by_tier_are_validated(self):
+        for field, value, word in (("retry_incomplete_turns", 50, "80 to 400"), ("retry_incomplete_turns", 500, "80 to 400")):
+            d = base()
+            node(d, "build")[field] = value
+            self.assertTrue(has(refusals(d), word), (field, value))
+        d = base()
+        node(d, "pr")["blast_radius"] = "local"
+        self.assertTrue(has(refusals(d), "blast_radius"))
+        d = base()
+        node(d, "build")["agent"] = {"tier": "task", "tool_by_tier": {"3": "opencode"}}
+        self.assertEqual(refusals(d), [])
+        node(d, "build")["agent"] = {"tier": "task", "tool_by_tier": {"9": "opencode"}}
+        self.assertTrue(has(refusals(d), "tool_by_tier"))
+        d = base()
+        d["lanes_after_limit"] = 0
+        self.assertTrue(has(refusals(d), "lanes_after_limit"))
 
     def test_the_caps_and_gates_come_from_the_sources(self):
         d = base()

@@ -1,16 +1,30 @@
-"""Task runner: build, check, review, fix and verify as a saved-state machine.
+"""Task runner: the Task pipeline as a saved-state machine. Standard library only.
 
-Each node runs one subprocess (bin/build, bin/review, the check command, claude -p) and the next node comes from exit codes and
+Each node runs one subprocess (bin/build, bin/review, the check command, claude -p, gh) and the next node comes from exit codes and
 parsed JSON only; no model decides the sequence. State is saved at every node boundary and around every subprocess, so a runner
-killed at any point resumes at the node that was running. Stdlib only, like the rest of forge."""
-import contextlib, fcntl, json, os, re, signal, subprocess, time
+killed at any point resumes at the node that was running.
+
+Two ways to build a State:
+  * with `orch` (the merged orchestration, see orchestration.load): the node ids, order and per-node config come from it, its digest
+    is saved, and a resume uses the saved copy even if the vault note changed. Task-note writes, the PR/CI/Merge nodes, pause and
+    AwaitingGate are on. This is what bin/runner and bin/lanes use.
+  * without it: today's six nodes (Preflight, Build, Check, Review, Fix, Verify) ending at Ready, no note writes. Kept so the
+    runner stays usable as a library and its tests stay as they were.
+
+Stages: a node id, or Ready / Stopped (end), Paused / AwaitingGate (held; `held_at` is where a release continues).
+"""
+import contextlib, fcntl, json, os, re, shlex, signal, subprocess, time
 from dataclasses import asdict, dataclass, field
 
-from . import common, events, findings, ledger, obs, reap
+from . import common, events, findings, ledger, obs, orchestration, reap, tasknote
+from .runner_nodes import NodesMixin
 
 BIN = os.path.join(common.FORGE, "bin")
 TERMINAL = ("Ready", "Stopped")
-NODE_OUTCOME = {"skipped_green": "skipped", "clean": "pass", "PASS": "pass", "FAIL": "fail", "fix_required": "fail", "fix_required_at_cap": "fail"}
+HELD = ("Paused", "AwaitingGate")
+LEGACY = [{"id": n, "kind": n} for n in ("Preflight", "Build", "Check", "Review", "Fix", "Verify")]
+NODE_OUTCOME = {"skipped_green": "skipped", "clean": "pass", "PASS": "pass", "PASS+NOTES": "pass", "FAIL": "fail", "fix_required": "fail",
+                "fix_required_at_cap": "fail", "green": "pass", "red": "pass"}
 BUILD_EXIT = {0: "pass", 1: "fail", 75: "infra", 76: "incomplete", 124: "timeout"}
 # A check that cannot run is infrastructure, not a red test. Only the test tool itself missing counts: a missing module the
 # Task is about to write (ModuleNotFoundError: No module named 'calc') is a legitimate red.
@@ -30,6 +44,13 @@ class Tools:
     build: list = field(default_factory=lambda: [os.path.join(BIN, "build")])
     review: list = field(default_factory=lambda: [os.path.join(BIN, "review")])
     claude: list = field(default_factory=lambda: ["claude"])
+    ralph: list = field(default_factory=lambda: [os.path.join(BIN, "ralph")])
+    skills: list = field(default_factory=lambda: [os.path.join(BIN, "skills")])
+    gh: list = field(default_factory=lambda: ["gh"])
+    watch_pr: list = field(default_factory=lambda: shlex.split(os.environ["FORGE_WATCH_PR_CMD"]) if os.environ.get("FORGE_WATCH_PR_CMD")
+                           else [os.path.join(BIN, "watch-pr", "watch-pr")])  # FORGE_WATCH_PR_CMD: a stand-in for proofs and tests only
+    ci_gate: list = field(default_factory=lambda: [os.path.join(BIN, "ci-gate")])
+    telemetry: list | None = None  # [bin/telemetry] when bin/runner drives a real Task; None in tests (it re-renders the real vault)
 
 
 @dataclass
@@ -68,6 +89,22 @@ class State:
     child_pgid: int | None = None  # process group of the subprocess in flight, for orphan cleanup
     child_start: int | None = None
     history: list = field(default_factory=list)  # [stage, outcome, seconds]
+    # slice 2
+    orch: dict | None = None  # the merged orchestration this run started with
+    orch_digest: str = ""
+    spike: bool = False
+    held_at: str | None = None  # where a Paused or AwaitingGate run continues
+    gate: dict | None = None  # {"gate", "node", "summary", "on_approve", "reset", "decision"}
+    retried_incomplete: bool = False
+    branch: str = ""
+    repo: str = ""  # owner/name, from the PR url
+    pr_number: int = 0
+    pr_url: str = ""
+    verified_sha: str | None = None  # the head the verifier passed; Merge refuses any other
+    ci_tries: int = 0
+    baseline_failed: bool = False  # the check's failures are all ones the base commit has too (D6)
+    baseline_ids: list | None = None  # failing test ids on the base commit, found once on the first red check
+    telemetry_started: bool = False  # `bin/telemetry start` is called once per Task run, at the first builder node
 
 
 def run_dir(project, task):
@@ -77,6 +114,29 @@ def run_dir(project, task):
 def load_state(rundir):
     with open(os.path.join(rundir, "state.json")) as f:
         return State(**json.load(f))
+
+
+def gate_path(project, task, node):
+    return os.path.join(common.state_dir("gates", ledger.safe(project)), f"{ledger.safe(task)}-{ledger.safe(node)}.json")
+
+
+def decide(rundir, decision):
+    """Record the user's answer to the gate a Task is waiting at; the next `run` acts on it. False if it is not waiting at one."""
+    if decision not in ("approve", "reject"):
+        raise ValueError("decision must be approve or reject")
+    fd = acquire(os.path.join(rundir, "lock"))
+    try:
+        try:
+            st = load_state(rundir)
+        except (OSError, ValueError, TypeError):
+            return False
+        if st.stage != "AwaitingGate" or not st.gate:
+            return False
+        st.gate["decision"] = decision
+        common.write_atomic(os.path.join(rundir, "state.json"), json.dumps(asdict(st), indent=1))
+        return True
+    finally:
+        os.close(fd)
 
 
 def _starttime(pid):
@@ -172,24 +232,112 @@ def child_env(extra=None):
     return env
 
 
-class Runner:
-    def __init__(self, st, rundir, tools=None):
-        self.st, self.dir, self.tools = st, rundir, tools or Tools()
+class Runner(NodesMixin):
+    def __init__(self, st, rundir, tools=None, cfg=None):
+        self.st, self.dir, self.tools, self.cfg = st, rundir, tools or Tools(), cfg
         self.path = os.path.join(rundir, "state.json")
+        self.pause_path = os.path.join(rundir, "pause")
         self.trace = Trace(os.path.join(rundir, "trace.jsonl"), st.task)
-        self.run_id, self.ev = reap.new_run_id(), None
+        self.run_id, self.ev, self.cur = reap.new_run_id(), None, None
         self.marker = {k: v for k, v in reap.mark(dict(os.environ), self.run_id).items() if k in ("FORGE_RUN_ID", "FORGE_OWNER_PID", "FORGE_RUN_PARENTS")}
+
+    # the pipeline
+
+    @property
+    def nodes(self):
+        return self.st.orch["nodes"] if self.st.orch else LEGACY
+
+    def node(self, nid):
+        return next((n for n in self.nodes if n["id"] == nid), None)
+
+    def applies(self, n):
+        w, st = n.get("when") or "always", self.st
+        return not ((w == "tier_4" and st.tier != 4) or (w == "not_tier_4" and st.tier == 4) or (w == "not_spike" and st.spike))
+
+    def nxt(self, cur):
+        """The node after `cur` whose `when` applies, else Ready. Fix is never next: it is reached only by a failed check, review or verify."""
+        ids = [n["id"] for n in self.nodes]
+        for n in self.nodes[ids.index(cur) + 1:] if cur in ids else []:
+            if self.applies(n) and n["kind"] != "Fix":
+                return n["id"]
+        return "Ready"
+
+    def to(self, kind):
+        """The first node of this kind that applies (the real Check, not the preflight one), or None."""
+        for n in self.nodes:
+            if n["kind"] == kind and n.get("on_fail") != "stop" and self.applies(n):
+                return n["id"]
+        return None
+
+    def resolve(self, target, cur):
+        if target in TERMINAL or target in HELD:
+            return target
+        if target == "NEXT":
+            return self.nxt(cur)
+        if self.node(target):
+            return target
+        got = self.to(target)
+        if got is None:
+            self.st.stop_reason = f"the pipeline has no {target} node"
+            return "Stopped"
+        return got
+
+    def agent_cfg(self):
+        """The current node's `agent` block and max_turns for this tier (orchestration runs only)."""
+        n, st = self.cur or {}, self.st
+        mt = n.get("max_turns")
+        if isinstance(mt, dict):
+            mt = mt.get(str(st.tier), mt.get("default"))
+        tool = (n.get("agent") or {}).get("tool_by_tier", {}).get(str(st.tier))
+        return mt, tool
 
     # state and process plumbing
 
     def save(self):
         common.write_atomic(self.path, json.dumps(asdict(self.st), indent=1))
 
+    def note(self, fields=None, section=None, lines=None):
+        """Write the Task note through the hash guard (orchestration runs with a vault only). NoteConflict stops the run."""
+        if not (self.cfg and self.st.orch):
+            return
+        try:
+            tasknote.update(self.cfg, self.st.project, self.st.task, fields, section, lines)
+        except tasknote.NoteConflict:
+            raise
+        except Exception as ex:  # a vault that is down must not kill the run
+            common.log_error("runner.note", ex)
+
+    def _release(self):
+        """A held run continues when its hold is lifted: the pause flag is gone, or a gate decision has arrived."""
+        st = self.st
+        if st.stage == "Paused" and not os.path.exists(self.pause_path):
+            st.stage, st.held_at = st.held_at or "Preflight", None
+        elif st.stage == "AwaitingGate" and st.gate and st.gate.get("decision"):
+            g, st.gate = st.gate, None
+            with contextlib.suppress(OSError):
+                os.remove(gate_path(st.project, st.task, g["node"]))
+            if g["decision"] == "approve":
+                for k, v in (g.get("reset") or {}).items():
+                    setattr(st, k, v)
+                st.stage, st.held_at = g["on_approve"], None
+                with contextlib.suppress(tasknote.NoteConflict):
+                    self.note({"status": "doing", "blocked_reason": ""})
+            else:
+                st.stop_reason = f"rejected at gate {g['gate']}"
+                st.stage = "Stopped"
+        self.save()
+
     def run(self):
-        """Run to a terminal stage ("Ready" or "Stopped") and return it. Raises Busy if another runner holds the Task."""
+        """Run until the Task ends ("Ready" or "Stopped") or is held ("Paused", "AwaitingGate"); return the stage.
+        Raises Busy if another runner holds the Task."""
         fd = acquire(os.path.join(self.dir, "lock"))
         try:
-            while self.st.stage not in TERMINAL:
+            self._release()
+            while self.st.stage not in TERMINAL and self.st.stage not in HELD:
+                if self.st.orch and os.path.exists(self.pause_path):
+                    self.st.held_at, self.st.stage = self.st.stage, "Paused"
+                    self.save()
+                    break
                 self._step()
         finally:
             os.close(fd)
@@ -199,24 +347,50 @@ class Runner:
 
     def _step(self):
         st, name = self.st, self.st.stage
+        self.cur = self.node(name)
+        if self.cur is None:
+            st.stop_reason, st.stage = f"unknown node {name!r} in the saved pipeline", "Stopped"
+            self.save()
+            return
         if reap_orphan(st):
             print(f"[{name}] killed an orphaned subprocess left by the previous runner")
         st.attempt += 1
         self.save()
         t0 = time.monotonic()
         ev_attrs = {"stage": name, "attempt": st.attempt, "fix_round": st.fix_round}
-        with events.span(f"node.{name}", st.project, st.task, ev_attrs) as ev, \
-                self.trace.span("forge.task.step", node=name, attempt=st.attempt, fix_round=st.fix_round) as sp:
-            self.ev = ev
-            outcome, nxt = getattr(self, "node_" + name)()
-            secs = time.monotonic() - t0
-            sp.update(seconds=round(secs, 2), outcome=outcome)
-            if NODE_OUTCOME.get(outcome, outcome) in events.OUTCOMES:
-                ev.set(outcome=NODE_OUTCOME.get(outcome, outcome))
+        try:
+            with events.span(f"node.{name}", st.project, st.task, ev_attrs) as ev, \
+                    self.trace.span("forge.task.step", node=name, attempt=st.attempt, fix_round=st.fix_round) as sp:
+                self.ev = ev
+                self.enter(self.cur)
+                outcome, nxt = getattr(self, "node_" + self.cur["kind"])()
+                secs = time.monotonic() - t0
+                sp.update(seconds=round(secs, 2), outcome=outcome)
+                if NODE_OUTCOME.get(outcome, outcome) in events.OUTCOMES:
+                    ev.set(outcome=NODE_OUTCOME.get(outcome, outcome))
+        except tasknote.NoteConflict:
+            secs, outcome = time.monotonic() - t0, "stopped"
+            st.stop_reason, nxt = "note_conflict", "Stopped"
+        nxt = self.resolve(nxt, name)
         st.history.append([name, outcome, round(secs, 2)])
         st.stage, st.attempt, st.child_pgid, st.child_start = nxt, 0, None, None
+        if nxt == "Stopped" and st.stop_reason != "note_conflict":
+            with contextlib.suppress(tasknote.NoteConflict):
+                self.note({"status": "blocked", "blocked_reason": st.stop_reason or "stopped"})
         self.save()
         print(f"[{name}] {outcome} -> {nxt}")
+
+    def enter(self, node):
+        """Task-note writes at a node's start: doing and stage 4 at the first builder, stage 5 at Review."""
+        k = node["kind"]
+        if k in ("Build", "Ralph"):
+            self.note({"status": "doing", "stage": 4})
+            if not self.st.telemetry_started:
+                self.st.telemetry_started = True
+                self.telem("start", "--tier", str(self.st.tier))
+        elif k == "Review":
+            self.note({"stage": 5})
+            self.telem("phase", "--phase", "review")
 
     def cli(self, name, argv, *, timeout, stdin_text=None, extra_env=None, env=None):
         st = self.st
@@ -256,6 +430,23 @@ class Runner:
     def git(self, *args):
         return common.sh(["git", "-C", self.st.worktree, *args])[1].strip()
 
+    def fix_used(self):
+        """Fix rounds spent on this Task. bin/build counts them in the usage ledger and refuses past the cap, and the ledger outlives a
+        restarted run, so an orchestration run counts the larger of its own count and the ledger's."""
+        st = self.st
+        if not st.orch:
+            return st.fix_round
+        try:
+            logged = ledger.next_attempt("fix", "builder", st.project, st.task) - 1
+        except Exception:
+            logged = 0
+        return max(st.fix_round, logged)
+
+    def dirty(self):
+        """Uncommitted changes that are not interpreter droppings (a test run leaves __pycache__ and .pyc files behind)."""
+        out = common.sh(["git", "-C", self.st.worktree, "status", "--porcelain", "--untracked-files=all"])[1]
+        return [x for x in out.splitlines() if x.strip() and "__pycache__" not in x and not x.endswith(".pyc")]
+
     def run_check(self):
         return self.cli("check", ["bash", "-lc", self.st.check], timeout=1800)
 
@@ -277,11 +468,16 @@ class Runner:
                     f"\n\nThe original brief, for context only:\n\n{self.brief_text()}\n")
         st.pending_fix = path
 
-    def run_builder(self, prompt_file, phase):
+    def run_builder(self, prompt_file, phase, max_turns=None, tier=None):
         st = self.st
-        argv = [*self.tools.build, "--tier", str(st.tier), "--worktree", st.worktree, "--prompt-file", prompt_file,
+        with contextlib.suppress(OSError, ValueError):  # the scheduler's `tier` command drops the new tier here; it applies from this builder run
+            with open(os.path.join(self.dir, "tier")) as f:
+                st.tier = int(f.read().strip())
+        mt, tool = self.agent_cfg() if st.orch else (None, None)
+        argv = [*self.tools.build, "--tier", str(tier or st.tier), "--worktree", st.worktree, "--prompt-file", prompt_file,
                 "--check", st.check, "--project", st.project, "--task", st.task, "--phase", phase]
-        for flag, val in (("--tool", st.tool), ("--model", st.model), ("--scope", st.scope), ("--max-turns", st.max_turns)):
+        for flag, val in (("--tool", st.tool or tool), ("--model", st.model), ("--scope", st.scope),
+                          ("--max-turns", max_turns or st.max_turns or mt)):
             if val:
                 argv += [flag, str(val)]
         r = self.cli("build", argv, timeout=3600)
@@ -292,12 +488,14 @@ class Runner:
             st.builder_family = m.group(1)
         st.build_outcome = BUILD_EXIT.get(r.code, f"exit{r.code}")
         if "fix-round cap" in err:
+            if st.orch:  # the cap is spent: no more Fix, the verifier judges the head, and the user decides
+                return self.hard_stop("the fix-round cap is spent (bin/build refused another fix round)", on_approve=self.to("Verify") or self.cur["id"])
             return self.stop("bin/build refused: fix-round cap")
         if r.code == 75:
             return self.stop("builder infrastructure failure (quota, auth or hung); see logs, then `bin/runner resume`")
         return st.build_outcome, "Check"
 
-    # nodes: each returns (outcome, next stage)
+    # nodes: each returns (outcome, next). `next` is a node id, a node kind, "NEXT" (the following node), or Ready / Stopped / a held stage.
 
     def node_Preflight(self):
         """Run the check once before any builder spend: a check that cannot run would burn every fix round."""
@@ -307,27 +505,33 @@ class Runner:
         r = self.run_check()
         if self.check_broken(r):
             return self.stop(f"the check command cannot run (exit {r.code}); fix it before building")
-        return ("green" if r.code == 0 else "red"), "Build"
+        return ("green" if r.code == 0 else "red"), "NEXT"
 
     def node_Build(self):
         st = self.st
         r = self.run_check()
-        if r.code == 0 and self.git("rev-parse", "HEAD") != st.base_sha:  # safe to run twice: the work is already there
-            if self.git("status", "--porcelain"):
+        worked = bool(self.work_files()) if st.orch else self.git("rev-parse", "HEAD") != st.base_sha
+        if r.code == 0 and worked:  # safe to run twice: the work is already there
+            if self.dirty():
                 return self.stop("the check is green but the worktree has uncommitted changes; commit them, then `bin/runner resume`")
             st.build_outcome = "skipped_green"
             return "skipped_green", "Check"
-        return self.run_builder(st.brief, "build")
+        return self.not_empty(*self.build_with_retry(st.brief, "build"))
 
     def node_Check(self):
         st = self.st
+        if (self.cur or {}).get("on_fail") == "stop":  # the orchestration's preflight
+            return self.node_Preflight()
         r = self.run_check()
         st.check_ok = r.code == 0
         if st.check_ok:
-            return "pass", "Review"
+            return "pass", "NEXT"
         if self.check_broken(r):
             return self.stop(f"the check command cannot run (exit {r.code}); not spending a fix round on it")
-        if st.fix_round >= st.max_fix:
+        if st.orch and self.only_baseline_failures(r):
+            st.check_ok = True
+            return "baseline", "NEXT"
+        if self.fix_used() >= st.max_fix:
             return self.stop(f"tests still failing after {st.max_fix} fix rounds")
         tail = "\n".join(common.redact(line) for line in r.out.splitlines()[-80:])
         self.write_fix_prompt(["The tests fail. Output tail:", tail])
@@ -335,12 +539,15 @@ class Runner:
 
     def node_Review(self):
         st = self.st
+        if st.orch and self.empty_change():
+            return self.stop("empty diff: nothing to review")
         out = os.path.join(self.dir, f"review-{st.reviews + 1}")
         argv = [*self.tools.review, "--base", st.base, "--out", out, "--project", st.project, "--task", st.task]
         if st.builder_family:
             argv += ["--builder", st.builder_family]
-        if st.review_n:
-            argv += ["--n", str(st.review_n)]
+        n_rev = st.review_n or (self.cur or {}).get("max_reviewers")  # the orchestration's max_reviewers when the caller gave none
+        if n_rev:
+            argv += ["--n", str(n_rev)]
         if st.prior_findings and st.head_before_fix:  # re-review of a fix: only the fix diff, against the earlier findings
             argv += ["--since", st.head_before_fix, "--prior", st.prior_findings]
         r = self.cli("review", argv, timeout=1800)
@@ -354,10 +561,14 @@ class Runner:
         found = data.get("findings", [])
         blocking = [x for x in found if findings.needs_fix(x)]
         st.leftovers = len(found) - len(blocking) + len(data.get("deferred", []))
+        rest = [x for x in found if x not in blocking]
+        if rest:
+            self.note(section="## Follow-ups", lines=[f"- [{x.get('severity', '?')}] {x.get('file', '?')}:{x.get('line', '?')} {common.redact(x.get('claim', ''), 200)}"
+                                                      for x in rest])
         if m.group(1) == "false":
-            return "clean", "Verify"
-        if st.fix_round >= st.max_fix:  # at the cap rebuild nothing: the verifier judges the current head
-            return "fix_required_at_cap", "Verify"
+            return "clean", "NEXT"
+        if self.fix_used() >= st.max_fix:  # at the cap rebuild nothing: the verifier judges the current head
+            return "fix_required_at_cap", "NEXT"
         self.write_fix_prompt([f"- [{x['severity']}] {x['file']}:{x['line']} {x['claim']} (evidence: {x['evidence'] or 'none'})"
                                for x in blocking])
         return "fix_required", "Fix"
@@ -366,11 +577,19 @@ class Runner:
         st = self.st
         st.head_before_fix = self.git("rev-parse", "HEAD")
         outcome, nxt = self.run_builder(st.pending_fix, "fix")
+        if st.orch and nxt == "Check" and self.git("rev-parse", "HEAD") == st.head_before_fix and not self.dirty():
+            return self.stop("empty fix: the fix round changed nothing")
         if nxt == "Check":
             st.fix_round += 1
+            return outcome, (self.cur or {}).get("loop_to") or "Check"
         return outcome, nxt
 
     def node_Verify(self):
+        if self.st.orch:
+            return self.verify_with_tools()
+        return self.verify_legacy()
+
+    def verify_legacy(self):
         st = self.st
         if st.verify_model == "none":
             return self.ready("skipped")
@@ -408,13 +627,19 @@ class Runner:
 
     def ready(self, outcome):
         self.st.ready_sha = self.git("rev-parse", "HEAD")
-        return outcome, "Ready"
+        return outcome, "NEXT"
 
 
-def new_state(*, worktree, **kw):
+def new_state(*, worktree, orch=None, spike=False, **kw):
     wt = os.path.realpath(worktree)
     kw.setdefault("base", "main")
     rc, sha, err = common.sh(["git", "-C", wt, "rev-parse", kw["base"]])
     if rc != 0:
         raise ValueError(f"cannot resolve base {kw['base']!r} in {wt}: {err.strip()[:120]}")
-    return State(worktree=wt, base_sha=sha.strip(), **kw)
+    if orch:
+        fix = next((n for n in orch.get("nodes", []) if n.get("kind") == "Fix"), {})
+        if "max_fix" not in kw:
+            kw["max_fix"] = fix.get("max_rounds_spike", 1) if spike else fix.get("max_rounds", 3)
+        kw.update(orch=orch, orch_digest=orchestration.digest(orch))
+        kw.setdefault("stage", orch["nodes"][0]["id"])
+    return State(worktree=wt, base_sha=sha.strip(), spike=spike, **kw)

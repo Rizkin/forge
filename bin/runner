@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""forge Task runner: build, check, review, fix and verify as a saved-state machine. Opt-in; nothing else in forge calls it.
+"""forge Task runner: the Task pipeline as a saved-state machine, one runner per Task. bin/lanes starts it; you can run it by hand.
 
-usage: runner run --worktree DIR --project P --task T --brief FILE --check CMD --tier N
+usage: runner run --worktree DIR --project P --task T --check CMD --tier N [--brief FILE]
                   [--tool opencode|command-code|glm] [--model M] [--scope GLOBS] [--max-turns N]
-                  [--base main] [--review-n N] [--verify MODEL|none] [--max-fix 3] [--restart]
+                  [--base main] [--review-n N] [--verify MODEL|none] [--max-fix N] [--spike] [--restart] [--legacy]
        runner resume --project P --task T
        runner status --project P --task T
-Nodes: Preflight (the check must be able to run) -> Build (bin/build) -> Check -> Review (bin/review) -> Fix (bin/build --phase fix)
--> Check ... -> Verify (claude -p, tools off) -> Ready. No model picks the next node: exit codes and parsed JSON do.
-State is saved at every node boundary in $FORGE_STATE_DIR/runner/<project>/<task>/state.json; a runner killed mid-node (kill -9)
-resumes there with `resume`, after killing the subprocess the dead runner left behind. One runner per Task (a lock; the kernel
-drops it when the process dies). Spans go to trace.jsonl beside the state: node names, exit codes and seconds, never content.
-Ready means the branch passed check, review and verify. Opening the PR, CI, merge and the Task note stay with stages 5 and 6.
-Exit 0 = Ready, 1 = Stopped (reason printed; the work is in the worktree), 2 = usage, 3 = another runner holds this Task.
+       runner gate   --project P --task T --decision approve|reject   # answer the gate a Task waits at, then `resume`
+       runner pause  --project P --task T      # the runner holds at the next node boundary
+       runner unpause --project P --task T     # lift the hold; `resume` continues
+Nodes and their order come from the orchestration (global default, Forge/<project>/Orchestration.md, the Task note's override), saved
+with the run: preflight, doc (Opus writes the Task doc), brief (code), build or ralph, check, review, fix, verify (Opus with read and
+shell tools), pr, ci, g3 (irreversible changes wait for you), merge. `--brief` is only needed when the orchestration has no brief node.
+`--legacy` runs today's six nodes (no PR, no notes) from the command line.
+No model picks the next node: exit codes and parsed output do. State is saved at every node boundary in
+$FORGE_STATE_DIR/runner/<project>/<task>/state.json; a runner killed mid-node (kill -9) resumes there with `resume`, after killing the
+subprocess the dead runner left. One runner per Task (a lock the kernel drops when the process dies). Spans go to trace.jsonl beside
+the state: node names, exit codes and seconds, never content. Task-note writes go through the vault's hash guard.
+Exit 0 = Ready (merged, or checked and verified in --legacy), 1 = Stopped (reason printed), 2 = usage, 3 = another runner holds this
+Task, 4 = Paused, 5 = AwaitingGate (a hard stop or G3 waits for `gate`).
 """
 import argparse, json, os, shutil, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, runner
+from forgelib import common, crashlog, gates, orchestration, runner
 
 
 def judgment_model():
@@ -27,9 +33,24 @@ def judgment_model():
 
 
 def summary(st):
-    return {"stage": st.stage, "attempt": st.attempt, "fix_round": st.fix_round, "reviews": st.reviews,
+    return {"stage": st.stage, "held_at": st.held_at, "attempt": st.attempt, "fix_round": st.fix_round, "reviews": st.reviews,
             "review_gate": st.review_gate, "verify": st.verify_verdict, "leftover_findings": st.leftovers,
-            "ready_sha": st.ready_sha, "stop_reason": st.stop_reason, "history": st.history}
+            "ready_sha": st.ready_sha, "pr": st.pr_url or None, "gate": st.gate, "orchestration": st.orch_digest[:12] or None,
+            "stop_reason": st.stop_reason, "history": st.history}
+
+
+EXIT = {"Ready": 0, "Stopped": 1, "Paused": 4, "AwaitingGate": 5}
+
+
+def tools():
+    return runner.Tools(telemetry=[os.path.join(runner.BIN, "telemetry")])
+
+
+def cfg_or_none():
+    try:
+        return common.load_cfg()
+    except Exception:
+        return None
 
 
 def drive(rn):
@@ -38,7 +59,7 @@ def drive(rn):
     except runner.Busy:
         sys.exit("FAIL: another runner holds this Task (see the lock in " + rn.dir + ")")
     print(json.dumps(summary(rn.st), indent=1))
-    return 0 if stage == "Ready" else 1
+    return EXIT.get(stage, 1)
 
 
 def main():
@@ -46,7 +67,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--worktree", required=True)
-    r.add_argument("--brief", required=True)
+    r.add_argument("--brief")
     r.add_argument("--check", required=True)
     r.add_argument("--tier", type=int, required=True)
     r.add_argument("--tool")
@@ -56,9 +77,13 @@ def main():
     r.add_argument("--base", default="main")
     r.add_argument("--review-n", type=int)
     r.add_argument("--verify", help="model for the verifier (default: roles.judgment), or none")
-    r.add_argument("--max-fix", type=int, default=3)
+    r.add_argument("--max-fix", type=int)
+    r.add_argument("--spike", action="store_true", help="a spike: no review, one fix round (default: the Task note's work_class)")
+    r.add_argument("--legacy", action="store_true", help="today's six nodes only: no doc, PR, CI or merge, no note writes")
     r.add_argument("--restart", action="store_true", help="discard a finished or stale run for this Task and start over")
-    for p in (r, sub.add_parser("resume"), sub.add_parser("status")):
+    g = sub.add_parser("gate")
+    g.add_argument("--decision", required=True, choices=("approve", "reject"))
+    for p in (r, g, sub.add_parser("resume"), sub.add_parser("status"), sub.add_parser("pause"), sub.add_parser("unpause")):
         p.add_argument("--project", required=True)
         p.add_argument("--task", required=True)
     a = ap.parse_args()
@@ -74,17 +99,33 @@ def main():
             os.close(fd)
             shutil.rmtree(rundir)
             rundir = runner.run_dir(a.project, a.task)
-        if not os.path.isfile(a.brief):
+        orch, cfg = None, cfg_or_none()
+        if not a.legacy:
+            try:
+                got = orchestration.load(a.project, a.task, cfg=cfg) if cfg else None
+            except (KeyError, OSError):  # no vault configured: the global default alone
+                got = None
+            if got is None:
+                got = {"merged": orchestration.merge([json.load(open(orchestration.default_path()))])[0], "problems": [], "validation": []}
+            if got["validation"]:
+                sys.exit("FAIL: the orchestration is not valid: " + "; ".join(got["validation"]))
+            orch = got["merged"]
+        has_brief = bool(orch and any(n["kind"] == "Brief" for n in orch["nodes"]))
+        if a.brief and not os.path.isfile(a.brief):
             sys.exit(f"FAIL: brief {a.brief} not found")
+        if not a.brief and not has_brief:
+            sys.exit("FAIL: --brief is required when the orchestration has no brief node")
+        spike = a.spike or gates.work_class(a.project, a.task) == "spike"
+        kw = {"max_fix": a.max_fix} if a.max_fix is not None else {}
         try:
-            st = runner.new_state(worktree=a.worktree, task=a.task, project=a.project, brief=os.path.realpath(a.brief),
-                                  check=a.check, tier=a.tier, tool=a.tool, model=a.model, scope=a.scope,
-                                  max_turns=a.max_turns, base=a.base, review_n=a.review_n,
-                                  verify_model=a.verify or judgment_model(), max_fix=a.max_fix)
+            st = runner.new_state(worktree=a.worktree, task=a.task, project=a.project, brief=os.path.realpath(a.brief) if a.brief else "",
+                                  check=a.check, tier=a.tier, tool=a.tool, model=a.model, scope=a.scope, max_turns=a.max_turns,
+                                  base=a.base, review_n=a.review_n, verify_model=a.verify or judgment_model(), orch=orch, spike=spike, **kw)
         except ValueError as ex:
             sys.exit(f"FAIL: {ex}")
-        rn = runner.Runner(st, rundir)
+        rn = runner.Runner(st, rundir, tools(), cfg=cfg if orch else None)
         rn.save()
+        crashlog.install(rundir, a.task)
         sys.exit(drive(rn))
     try:
         st = runner.load_state(rundir)
@@ -93,9 +134,26 @@ def main():
     if a.cmd == "status":
         print(json.dumps(summary(st), indent=1))
         sys.exit(0)
+    if a.cmd == "gate":
+        try:
+            ok = runner.decide(rundir, a.decision)
+        except runner.Busy:
+            sys.exit("FAIL: a runner is working on this Task; nothing to decide")
+        if not ok:
+            sys.exit("FAIL: this Task is not waiting at a gate")
+        sys.exit(0)
+    flag = os.path.join(rundir, "pause")
+    if a.cmd == "pause":
+        open(flag, "w").close()
+        sys.exit(0)
+    if a.cmd == "unpause":
+        if os.path.exists(flag):
+            os.remove(flag)
+        sys.exit(0)
     if st.stage in runner.TERMINAL:
         sys.exit(f"FAIL: this run already ended ({st.stage}); use `run --restart` to start over")
-    sys.exit(drive(runner.Runner(st, rundir)))
+    crashlog.install(rundir, a.task)
+    sys.exit(drive(runner.Runner(st, rundir, tools(), cfg=cfg_or_none() if st.orch else None)))
 
 
 main()

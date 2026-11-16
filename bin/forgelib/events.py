@@ -29,7 +29,7 @@ LIMITS = frozenset({"turns", "time", "idle", "none"})
 VERDICTS = frozenset({"pass", "fail", "unparsed"})
 ERROR_CLASSES = ("rate_limit", "auth", "balance", "timeout", "unknown")
 REASONS = frozenset({"slot", "blocker", "needs_user", "paused", "drained", "stopped", "error", "run_end", "idle", "orphan",
-                     "usage_limit", "overall", "start_silence", "infra"})
+                     "usage_limit", "overall", "start_silence", "infra", "checks_failed", "killed", "relaunch", "timeout"})
 KINDS = frozenset({"CHAIN", "LLM", "TOOL"})
 
 ATTRS = {

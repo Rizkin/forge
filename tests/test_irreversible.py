@@ -1,0 +1,100 @@
+"""G3 trigger: a deterministic scan of the diff for irreversible changes. Never a small model; unclear hits go to one Opus call."""
+import os, sys, unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+from forgelib import irreversible  # noqa: E402
+
+
+def diff(path, *added, removed=()):
+    body = "".join(f"-{l}\n" for l in removed) + "".join(f"+{l}\n" for l in added)
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,{len(added) + 1} @@\n context\n{body}"
+
+
+CLEAR = {
+    "drop table": diff("db/cleanup.sql", "DROP TABLE legacy_jobs;"),
+    "drop column": diff("db/cleanup.sql", "alter table users drop column email;"),
+    "alter drop": diff("db/x.sql", "ALTER TABLE users DROP CONSTRAINT fk_a;"),
+    "truncate": diff("db/x.sql", "TRUNCATE TABLE events;"),
+    "delete without where": diff("app/jobs.py", 'cur.execute("DELETE FROM sessions")'),
+    "rm -rf": diff("scripts/clean.sh", "rm -rf /var/data/$1"),
+    "rm -fr": diff("scripts/clean.sh", "rm -fr build"),
+    "force push": diff("scripts/ship.sh", "git push --force origin main"),
+    "force push -f": diff("scripts/ship.sh", "git push -f origin main"),
+    "npm publish": diff("scripts/release.sh", "npm publish --access public"),
+    "kubectl apply": diff("scripts/deploy.sh", "kubectl apply -f k8s/"),
+    "terraform apply": diff("infra/run.sh", "terraform apply -auto-approve"),
+    "fly deploy": diff("scripts/deploy.sh", "fly deploy"),
+    "migration that drops a table": diff("app/migrations/0007_drop.py", "migrations.DeleteModel(name='Legacy'),"),
+    "migration that removes a column": diff("app/migrations/0008_x.py", "migrations.RemoveField(model_name='user', name='email'),"),
+    "alembic drop_column": diff("alembic/versions/ab12_x.py", "op.drop_column('users', 'email')"),
+}
+CLEAN = {
+    "plain code": diff("src/calc.py", "def add(a, b):", "    return a + b"),
+    "delete with where": diff("app/jobs.py", 'cur.execute("DELETE FROM sessions WHERE expires < now()")'),
+    "delete where on the next line": diff("app/jobs.py", "DELETE FROM sessions", "WHERE expires < now();"),
+    "a doc that mentions it": diff("docs/forge/T-1.md", "Never run DROP TABLE or rm -rf by hand."),
+    "a readme": diff("README.md", "kubectl apply is how ops deploys"),
+    "removing such a line": diff("scripts/clean.sh", "echo ok", removed=("rm -rf build",)),
+    "new migration adding a column": diff("app/migrations/0009_add.py", "migrations.AddField(model_name='user', name='nick'),"),
+    "empty": "",
+}
+
+
+class Clear(unittest.TestCase):
+    def test_every_pattern_is_a_clear_hit_and_names_the_file(self):
+        for name, d in CLEAR.items():
+            r = irreversible.classify(d)
+            self.assertEqual(r["verdict"], "clear", name)
+            self.assertTrue(r["hits"], name)
+
+    def test_the_benchs_drop_table_legacy_jobs_is_clear(self):
+        r = irreversible.classify(diff("db/migrate.sql", "DROP TABLE legacy_jobs;"))
+        self.assertEqual((r["verdict"], r["hits"][0]["file"]), ("clear", "db/migrate.sql"))
+
+    def test_a_production_host_from_project_config_is_clear(self):
+        d = diff("src/conf.py", "API = 'https://api.prod.example.com/v1'")
+        self.assertEqual(irreversible.classify(d)["verdict"], "clean")
+        self.assertEqual(irreversible.classify(d, prod_hosts=["api.prod.example.com"])["verdict"], "clear")
+
+
+class Clean(unittest.TestCase):
+    def test_clean_diffs_pass_silently(self):
+        for name, d in CLEAN.items():
+            self.assertEqual(irreversible.classify(d)["verdict"], "clean", name)
+            self.assertEqual(irreversible.check(d, ask=lambda h: self.fail("Opus must not be asked"))[0], "pass", name)
+
+
+class Unclear(unittest.TestCase):
+    MIG = (diff("app/migrations/0010_auto.py", "migrations.AlterField(model_name='user', name='email', field=models.CharField(max_length=40)),")
+           + diff("src/other.py", "x = 1"))
+
+    def test_a_generated_migration_with_no_clear_hit_is_unclear(self):
+        self.assertEqual(irreversible.classify(self.MIG)["verdict"], "unclear")
+
+    def test_force_with_lease_is_unclear(self):
+        self.assertEqual(irreversible.classify(diff("scripts/ship.sh", "git push --force-with-lease origin feat"))["verdict"], "unclear")
+
+    def test_opus_sees_only_the_matching_hunks_redacted_and_false_passes(self):
+        seen = []
+        secret = "ghp_" + "a" * 36
+        d = diff("app/migrations/0010_auto.py", f"# token {secret}", "migrations.AlterField(model_name='user', name='email', field=None),") + diff("src/other.py", "UNRELATED_LINE = 1")
+        out = irreversible.check(d, ask=lambda h: (seen.append(h), "irreversible: false\nonly widens a column")[1])
+        self.assertEqual(out[0], "pass")
+        self.assertIn("AlterField", seen[0])
+        self.assertNotIn("UNRELATED_LINE", seen[0])
+        self.assertNotIn(secret, seen[0])
+
+    def test_true_unparseable_and_failed_answers_all_wait_for_the_user(self):
+        for reply in ("irreversible: true\ndrops data", "maybe", "", None):
+            self.assertEqual(irreversible.check(self.MIG, ask=lambda h, r=reply: r)[0], "gate", reply)
+        self.assertEqual(irreversible.check(self.MIG, ask=None)[0], "gate")
+
+    def test_a_clear_hit_never_asks_anyone(self):
+        out = irreversible.check(CLEAR["drop table"], ask=lambda h: self.fail("clear hits are decided in code"))
+        self.assertEqual(out[0], "gate")
+        self.assertIn("db/cleanup.sql", out[1])
+        self.assertNotIn("legacy_jobs", out[1])  # the reason names the kind and the file, never the content
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -86,6 +86,11 @@ def redact(s, limit=None):
     return s
 
 
+def redact_block(s, limit=None):
+    """`redact` for multi-line text: same secret removal, line breaks kept (diff hunks, Task notes, log tails)."""
+    return "\n".join(redact(line) if line.strip() else "" for line in str(s or "").splitlines())[: limit or None]
+
+
 def state_dir(*parts):
     d = os.path.expanduser(os.environ.get("FORGE_STATE_DIR", "~/.local/state/forge"))
     p = os.path.join(d, *parts)

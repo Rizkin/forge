@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""forge ui: the read-only web UI, on 127.0.0.1 only.
+"""forge ui: the web UI (observe and control), on 127.0.0.1 only.
 
-usage: ui [--port N]        # default [ui].port (7070); serves ui/ and the /api/* JSON; every method but GET answers 405
-Started and stopped by `bin/stack up|down`. Reads the vault (frontmatter and titles), the event spool, runner state and the usage ledger.
+usage: ui [--port N]        # default [ui].port (7070); serves ui/ and the /api/* JSON; the only writes are POST /api/command and /api/task/fields (token, Origin, confirm for kill and gate)
+Started and stopped by `bin/stack up|down`. Reads the vault (frontmatter and titles), the event spool, runner state and the usage ledger; writes commands to the scheduler's inbox and five Task fields.
 Phoenix, when running, is only linked to for trace drill-down.
 """
 import argparse, os, sys
