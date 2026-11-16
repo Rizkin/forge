@@ -260,7 +260,11 @@ async function openPrompt(p, edit) {
     h('button', {class: 'key', type: 'button', onclick: async () => {
       const r = await write('/api/prompt', {project: S.project, node: p.node, sha: info.sha, text: ta.value});
       if (r.status === 409) say('changed in Obsidian, reload', true); else if (!r.ok) say('Not saved: ' + (r.body.error || r.status), true);
-      else { say('Saved. The next run of this node uses it.'); sound('saved'); await refreshThen(); }
+      else if (r.body.pending) {
+        diffDialog({title: p.node + ': pending instructions', diff: r.body.diff, warn: 'Approved at G2: review before applying.',
+          onApply: async () => { const a = await write('/api/prompt', {project: S.project, node: p.node, decision: 'apply', confirmed: true, pending_sha: r.body.pending_sha}); say(a.ok ? 'Applied.' : 'Not applied: ' + a.body.error, !a.ok); if (a.ok) await refreshThen(); },
+          onDiscard: async () => { await write('/api/prompt', {project: S.project, node: p.node, decision: 'discard', pending_sha: r.body.pending_sha}); await refreshThen(); }});
+      } else { say('Saved. The next run of this node uses it.'); sound('saved'); await refreshThen(); }
     }}, h('span', {}, 'Save as project copy')),
     h('button', {class: 'sub', type: 'button', onclick: () => { ta.value = info.global_text || ''; }}, 'Load the global text'),
     h('button', {class: 'sub', type: 'button', onclick: () => edit.replaceChildren()}, 'Close')));

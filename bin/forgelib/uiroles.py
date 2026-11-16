@@ -131,7 +131,7 @@ def build(cfg, project, tasks, orch_doc, live_ids=()):
     """The /api/roles payload. `tasks` are board task dicts; `live_ids` the ids running now."""
     path = os.path.join(common.vault_forge(cfg), project, "Roles.md")
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with vault.open_note(cfg, path, "r", encoding="utf-8", errors="replace") as f:
             parsed = parse(f.read())
     except OSError:
         return {"project": project, "found": False, "roles": [], "skills": [], "matrix": {"roles": [], "tasks": []}, "mismatches": [], "unknown_lines": []}

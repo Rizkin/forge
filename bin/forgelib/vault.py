@@ -4,7 +4,7 @@ The reader covers the shapes in reference/vault.md: scalars, numbers, booleans, 
 quoted values (`"[[Story-x]]"`, `"HARD: reason"`), trailing ` # comments` and block lists. Listings carry frontmatter and the first
 heading only, never note bodies. Reads are cached by file mtime and size.
 """
-import hashlib, os, re
+import contextlib, hashlib, os, re
 from . import common
 
 STATS = {"reads": 0}
@@ -102,8 +102,40 @@ def split_note(text):
     return parse_frontmatter(m.group(1)), text[m.end():]
 
 
-def read_note(path):
-    with open(path, "rb") as f:
+@contextlib.contextmanager
+def open_note(cfg, path, mode="rb", **kwargs):
+    """Read a vault file without following a swapped file/directory symlink."""
+    root = os.path.abspath(common.vault_forge(cfg))
+    target = os.path.abspath(path)
+    rel = os.path.relpath(target, root)
+    parts = rel.split(os.sep)
+    if not common.inside(target, root) or any(x in ("", ".", "..", ".obsidian") for x in parts):
+        raise PermissionError("vault read fence")
+    if mode not in ("r", "rb"):
+        raise ValueError("open_note is read-only")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(leaf, mode, **kwargs) as file:
+            yield file
+    finally:
+        os.close(fd)
+
+
+def read_text(cfg, path):
+    try:
+        with open_note(cfg, path, "r", encoding="utf-8", errors="replace") as file:
+            return file.read().replace("\r\n", "\n")
+    except FileNotFoundError:
+        return None
+
+
+def read_note(path, cfg=None):
+    with (open_note(cfg, path, "rb") if cfg else open(path, "rb")) as f:
         STATS["reads"] += 1
         return split_note(f.read().decode("utf-8", "replace"))
 
@@ -127,11 +159,11 @@ def sha256_file(path):
         return None
 
 
-def _head(path, st):
+def _head(path, st, cfg=None):
     hit = _CACHE.get(path)
     if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
         return hit[2], hit[3]
-    fm, body = read_note(path)
+    fm, body = read_note(path, cfg)
     title = title_of(body)
     _CACHE[path] = (st.st_mtime_ns, st.st_size, fm, title)
     return fm, title
@@ -145,7 +177,7 @@ def projects(cfg):
     """Project folders under the vault's Forge folder (not `_*` or hidden)."""
     try:
         root = common.vault_forge(cfg)
-        return sorted(n for n in os.listdir(root) if not n.startswith(("_", ".")) and os.path.isdir(os.path.join(root, n)))
+        return sorted(n for n in os.listdir(root) if not n.startswith(("_", ".")) and os.path.isdir(os.path.join(root, n)) and common.inside(os.path.join(root, n), root))
     except (OSError, KeyError):  # no vault configured, or not there yet: no projects
         return []
 
@@ -173,7 +205,7 @@ def list_notes(cfg, project, max_age=0):
             p = os.path.join(dp, fn)
             try:
                 st = os.stat(p)
-                fm, title = _head(p, st)
+                fm, title = _head(p, st, cfg)
             except OSError:
                 continue
             out.append({"rel": os.path.relpath(p, top).replace(os.sep, "/"), "path": p, "fm": fm, "title": title, "mtime_ns": st.st_mtime_ns})

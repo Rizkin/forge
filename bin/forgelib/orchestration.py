@@ -373,9 +373,9 @@ def parse_note(text):
         return fm, None
 
 
-def _read_level(path, heading, what, problems, level):
+def _read_level(path, heading, what, problems, level, cfg=None):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with (vault.open_note(cfg, path, "r", encoding="utf-8", errors="replace") if cfg else open(path, encoding="utf-8", errors="replace")) as f:
             text = f.read()
     except OSError:
         return None, {}
@@ -404,12 +404,12 @@ def load(project, task=None, cfg=None, forge_dir=None):
     problems = []
     proj_doc, proj_fm = None, {}
     if vault._safe_name(project):
-        proj_doc, proj_fm = _read_level(os.path.join(common.vault_forge(cfg), project, "Orchestration.md"), None, "Orchestration.md", problems, "project")
+        proj_doc, proj_fm = _read_level(os.path.join(common.vault_forge(cfg), project, "Orchestration.md"), None, "Orchestration.md", problems, "project", cfg=cfg)
     task_doc = None
     if task and vault._safe_name(project):
         note = vault.find_task_note(cfg, project, task)
         if note:
-            task_doc, _ = _read_level(note, HEADING, "the Task note's override", problems, "task")
+            task_doc, _ = _read_level(note, HEADING, "the Task note's override", problems, "task", cfg=cfg)
     merged, mp = merge([glob, proj_doc, task_doc])
     approved = {"approved_at": str(proj_fm.get("approved_at", "") or ""), "approved_hash": str(proj_fm.get("approved_hash", "") or "")}
     approved["matches"] = (hash_field(proj_doc) == approved["approved_hash"]) if (approved["approved_hash"] and proj_doc is not None) else None
