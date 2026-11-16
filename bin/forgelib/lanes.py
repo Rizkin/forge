@@ -11,7 +11,7 @@ What it keeps from the compendium's lane driver, and what changed on purpose, is
 State that must survive a restart (pause, usage limit, pending escalations, counters, the lanes in flight) is saved in
 $FORGE_STATE_DIR/lanes/<project>/state.json. Commands arrive as JSON files in .../inbox/ and leave in .../inbox/done/ with the outcome.
 """
-import contextlib, datetime, fcntl, hashlib, json, os, re, signal, subprocess, time
+import contextlib, datetime, fcntl, hashlib, json, os, re, signal, subprocess, threading, time
 from zoneinfo import ZoneInfo
 
 from . import common, events, lanechores, ledger, orchestration, reap, runner, tasknote, vault
@@ -337,6 +337,7 @@ class Lanes:
                 self.lanes[tid] = {"lane": a["lane"], "handle": h, "started": a["started"], "tier": a.get("tier", 2), "run_id": a.get("run_id")}
             else:
                 del self.s["adopt"][tid]
+                self.s["recovered"] = [x for x in self.s["recovered"] if x != tid]
 
     # ---- one pass
 
@@ -414,6 +415,8 @@ class Lanes:
             return f"refused: unknown command {name!r}"
         if tid not in tasks:
             return f"refused: no such Task {tid!r}"
+        epochs = self.s.setdefault("command_epochs", {})
+        epochs[tid] = epochs.get(tid, 0) + 1
         return getattr(self, "cmd_" + name)(tasks[tid], cmd.get("args") or {})
 
     def cmd_kill(self, t, args):
@@ -610,6 +613,23 @@ class Lanes:
             common.log_error("lanes.chore_reset", ex)
             return None
 
+    def responsive_call(self, fn, *args):
+        result, errors = [], []
+        def work():
+            try:
+                result.append(fn(*args))
+            except BaseException as ex:
+                errors.append(ex)
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            worker.join(INBOX_S)
+            if worker.is_alive():
+                self.process_inbox()
+        if errors:
+            raise errors[0]
+        return result[0]
+
     # ---- escalation (Opus decides once; D11 redaction)
 
     def escalate(self, t, issue, tail):
@@ -624,7 +644,11 @@ class Lanes:
                   "retry, re-tier, split, re-spec, park, then a short reason.\n\n"
                   f"ISSUE: {common.redact(issue, 400)}\n\nTASK NOTE:\n{common.redact_block(self.note_text(t), NOTE_CAP)}\n\n"
                   f"LOG TAIL:\n{common.redact_block(tail, TAIL_CAP)}\n")
-        rc, text = self.opus.ask(prompt, common.vault_forge(self.cfg), child_env(extra_allow=self.lc.get("env_allow", ()), nvm_bin=self.nvm_bin, timeouts=False))
+        epoch = self.s.get("command_epochs", {}).get(tid, 0)
+        rc, text = self.responsive_call(self.opus.ask, prompt, common.vault_forge(self.cfg), child_env(extra_allow=self.lc.get("env_allow", ()), nvm_bin=self.nvm_bin, timeouts=False))
+        if epoch != self.s.get("command_epochs", {}).get(tid, 0):
+            self.s["pending_escalations"].pop(tid, None)
+            return  # an explicit user command wins over the in-flight model response
         if rc != 0:
             self.write(tid, {"escalations": t["escalations"]})  # a failed call is not a decision
             n = self.s["escalation_failures"].get(tid, 0) + 1
@@ -696,7 +720,7 @@ class Lanes:
         rc, out = self.gate_runner([os.path.expanduser(a) for a in hook], os.path.expanduser(self.lc.get("repo", ".")), env, GATE_TIMEOUT_S)
         res = {"status": "MISSING", "counts": {}}
         if rc == 0:
-            with contextlib.suppress(ValueError, TypeError, AttributeError):
+            with contextlib.suppress(ValueError, TypeError, AttributeError, IndexError):
                 d = json.loads(out.strip().splitlines()[-1])
                 if d.get("status") in ("PASS", "FAIL", "MISSING"):
                     counts = {str(k): v for k, v in list((d.get("counts") or {}).items())[:COUNTS_MAX] if isinstance(v, (int, float)) and not isinstance(v, bool)}
@@ -740,7 +764,7 @@ class Lanes:
         if self.s["checks_failed"] and now - self.s["last_checks"] < 300:
             return  # a failed check is looked at again every five minutes, not every pass
         try:
-            rc = self.checks_runner()
+            rc = self.responsive_call(self.checks_runner)
         except Exception as ex:
             common.log_error("lanes.checks", ex)
             rc = 1
@@ -755,20 +779,47 @@ class Lanes:
         for tid, t in tasks.items():
             if t["status"] != "doing" or t["needs_user"] or tid in self.lanes or tid in self.s["awaiting"] or tid in self.s["paused_tasks"]:
                 continue
-            if tid in self.s["relaunch"] or tid in self.s["recovered"] or self.live_runner(tid) or tid in self.s["pending_escalations"]:
+            if tid in self.s["relaunch"] or self.live_runner(tid) or tid in self.s["pending_escalations"]:
                 continue
             if t["lane_relaunches"] >= MAX_LANE_RELAUNCHES:
                 self.hard_block(t, f"the runner died {t['lane_relaunches']} times", "stranded in doing")
                 continue
             self.write(tid, {"lane_relaunches": t["lane_relaunches"] + 1})
-            self.s["recovered"].append(tid)
+            if tid not in self.s["recovered"]:
+                self.s["recovered"].append(tid)
             self.s["relaunch"].append(tid)
         # a Task's recovery is allowed again once it leaves `doing`
         self.s["recovered"] = [x for x in self.s["recovered"] if x in tasks and tasks[x]["status"] == "doing"]
 
-    def free_lane(self):
+    def clone_owners(self):
+        """Saved nonterminal Tasks own their physical clone even while held."""
+        if self.lc.get("workspace", "worktree") != "clones":
+            return {}
+        repo = os.path.expanduser(self.lc["repo"])
+        prefix = os.path.basename(repo.rstrip("/")) + "-lane"
+        root = os.path.realpath(os.path.expanduser(self.lc["clones_root"]))
+        states = common.state_dir("runner", ledger.safe(self.project))
+        owners = {}
+        for tid in os.listdir(states):
+            state = common.read_json(os.path.join(states, tid, "state.json"), {})
+            wt = os.path.realpath(state.get("worktree") or "")
+            name = os.path.basename(wt)
+            if state.get("stage") in runner.TERMINAL or os.path.dirname(wt) != root or not name.startswith(prefix):
+                continue
+            suffix = name[len(prefix):]
+            if suffix.isdigit():
+                owners.setdefault(int(suffix), set()).add(tid)
+        return owners
+
+    def free_lane(self, tid=None):
         used = {r["lane"] for r in self.lanes.values()}
-        return next((n for n in range(1, self.max_lanes() + 1) if n not in used), None)
+        owners = self.clone_owners()
+        reserved = [n for n, ids in owners.items() if ids == {tid}] if tid else []
+        candidates = reserved or list(range(1, self.max_lanes() + 1))
+        for n in candidates:
+            if n not in used and (n not in owners or owners[n] == {tid}):
+                return n
+        return None
 
     def tier_ok(self, t):
         caps = self.tier_caps()
@@ -803,7 +854,7 @@ class Lanes:
                 self.start(t, fresh=True)
 
     def start(self, t, fresh=False):
-        lane = self.free_lane()
+        lane = self.free_lane(t["id"])
         if lane is None or not self.tier_ok(t):
             return False
         tid, rd = t["id"], self.rundir(t["id"])
