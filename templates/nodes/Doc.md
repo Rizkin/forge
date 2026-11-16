@@ -1,0 +1,2 @@
+<!-- Forge node prompt: Doc. The instruction Opus gets when it writes the Task doc. The template (templates/task-doc.md) and the Task note are added by the runner. A project copy at Forge/<project>/Prompts/<node id>.md replaces this file. This comment is not sent. -->
+Write the Task doc for the Task note below, following the template exactly. Plain words, short sentences, define a term the first time you use it. No secrets, no telemetry, no copied source material. Reply with the Markdown document only.

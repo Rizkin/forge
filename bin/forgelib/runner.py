@@ -548,6 +548,12 @@ class Runner(NodesMixin):
         n_rev = st.review_n or (self.cur or {}).get("max_reviewers")  # the orchestration's max_reviewers when the caller gave none
         if n_rev:
             argv += ["--n", str(n_rev)]
+        fams = (self.cur or {}).get("reviewers")
+        if st.orch and fams:  # the node's reviewer families, in priority order
+            argv += ["--families", ",".join(fams)]
+        gate_at = (self.cur or {}).get("severity_gate", "major") if st.orch else "major"
+        if gate_at != "major":
+            argv += ["--severity-gate", gate_at]
         if st.prior_findings and st.head_before_fix:  # re-review of a fix: only the fix diff, against the earlier findings
             argv += ["--since", st.head_before_fix, "--prior", st.prior_findings]
         r = self.cli("review", argv, timeout=1800)
@@ -559,7 +565,7 @@ class Runner(NodesMixin):
         st.prior_findings = os.path.join(out, "findings.json")
         data = common.read_json(st.prior_findings, {})
         found = data.get("findings", [])
-        blocking = [x for x in found if findings.needs_fix(x)]
+        blocking = [x for x in found if findings.needs_fix(x, gate_at)]
         st.leftovers = len(found) - len(blocking) + len(data.get("deferred", []))
         rest = [x for x in found if x not in blocking]
         if rest:

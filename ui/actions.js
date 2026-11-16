@@ -19,7 +19,7 @@ function confirmDialog(title, text, yes) {
     const d = $('#confirm');
     $('#confirmTitle').textContent = title;
     $('#confirmText').textContent = text;
-    $('#confirmYes').textContent = yes;
+    $('#confirmYes span').textContent = yes;
     const done = v => { d.close(); $('#confirmYes').onclick = $('#confirmNo').onclick = null; resolve(v); };
     $('#confirmYes').onclick = () => done(true);
     $('#confirmNo').onclick = () => done(false);
@@ -46,7 +46,7 @@ function gateRow(g) {
   return h('div', {class: 'row', tone: 'var(--action)'}, h('span', {class: 'subject'}, h('small', {}, g.task + ' · ' + g.gate + ' · ' + g.node), h('strong', {}, g.summary || 'waiting for you')),
     pill('Waiting', 'var(--action)'), h('span', {}),
     h('span', {class: 'live'},
-      h('button', {class: 'key', type: 'button', 'data-key': 'ap-' + g.task, onclick: () => sure('Approve ' + g.gate + ' for ' + g.task, g.summary + ' Approving lets the Task go on (a hard stop is retried with fresh rounds).', 'Approve ' + g.task, 'gate', g.task, {decision: 'approve'})}, 'Approve'),
+      h('button', {class: 'key', type: 'button', 'data-key': 'ap-' + g.task, onclick: () => sure('Approve ' + g.gate + ' for ' + g.task, g.summary + ' Approving lets the Task go on (a hard stop is retried with fresh rounds).', 'Approve ' + g.task, 'gate', g.task, {decision: 'approve'})}, h('span', {}, 'Approve')),
       h('button', {class: 'sub', type: 'button', 'data-key': 'rj-' + g.task, onclick: () => sure('Reject ' + g.gate + ' for ' + g.task, g.summary + ' Rejecting stops the Task.', 'Reject ' + g.task, 'gate', g.task, {decision: 'reject'})}, 'Reject')));
 }
 
@@ -73,7 +73,7 @@ function controls(t) {
       tier, h('button', {class: 'sub', type: 'button', onclick: () => command('tier', id, {tier: Number(tier.value)})}, 'Change tier')),
     h('h3', {}, 'Edit fields'), h('p', {class: 'hint'}, 'Writes the note’s frontmatter. If the note changed in Obsidian since this page loaded, nothing is written.'),
     h('div', {class: 'fields'}, h('label', {}, 'Status ', status), h('label', {}, 'Tier ', tierF), h('label', {}, 'Blocked by ', blockedBy), h('label', {}, 'Roles ', roles), h('label', {}, 'Skills ', skills)),
-    h('div', {class: 'chips'}, h('button', {class: 'key', type: 'button', onclick: save}, 'Save fields')));
+    h('div', {class: 'chips'}, h('button', {class: 'key', type: 'button', onclick: save}, h('span', {}, 'Save fields'))));
 }
 
 /* wrap the two screens that gain controls; everything else is app.js as it was */
@@ -92,7 +92,7 @@ SCREEN.gates = () => {
   const out = gatesScreen(), g = S.data.gates;
   const q = out.querySelector('.queue'), hint = out.querySelector('.hint');
   if (hint) hint.textContent = 'approve or reject here, or tell Forge in chat';
-  if (g && g.gates.length) { const box = h('div', {class: 'queue'}, g.gates.map(gateRow)); if (q) q.before(box); else out.append(box); }
+  if (g && g.gates.length) { const box = h('div', {class: 'queue'}, g.gates.map(gateRow)); if (q) q.before(box); else out.append(box); out.querySelectorAll('.empty').forEach(n => n.remove()); }
   out.querySelectorAll('button[disabled]').forEach(b => b.remove());
   return out;
 };

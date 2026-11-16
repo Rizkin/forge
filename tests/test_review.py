@@ -49,6 +49,14 @@ class Gate(unittest.TestCase):
         self.assertFalse(findings.fix_required([f("minor"), f("minor", evidence="proof")]))
         self.assertFalse(findings.fix_required([]))
 
+    def test_the_severity_gate_moves_the_line(self):
+        major_proven, major, minor, blocker = f("major", evidence="e"), f("major"), f("minor"), f("blocker")
+        for gate, blocks in (("blocker", [blocker]), ("major", [blocker, major_proven]), ("minor", [blocker, major_proven, major, minor])):
+            for x in (blocker, major_proven, major, minor):
+                self.assertEqual(findings.needs_fix(x, gate), x in blocks, (gate, x["severity"], x["evidence"]))
+        self.assertFalse(findings.fix_required([], "minor"))
+        self.assertEqual(findings.needs_fix(major_proven), findings.needs_fix(major_proven, "major"))
+
     def test_counts(self):
         c = findings.counts([f("blocker"), f("major", evidence="e"), f("major"), f("major"), f("minor")])
         self.assertEqual(c, {"blockers": 1, "majors_proven": 1, "majors_unproven": 2, "minors": 1})
@@ -186,6 +194,83 @@ class EndToEnd(unittest.TestCase):
         r = self.review("--since", "HEAD", task="T-rv8")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--prior", r.stderr)
+
+    def last(self, r):
+        return r.stdout.strip().splitlines()[-1]
+
+    def test_the_blocker_gate_lets_a_proven_major_through_and_stops_a_blocker(self):
+        self.reply({"findings": [f("major", "bug.py", 2, "boom", "test_x fails")]})
+        r = self.review("--severity-gate", "blocker", task="T-rv9")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(self.last(r).startswith("fix_required: false (blockers 0, majors proven 1"))
+        self.assertEqual(self.result()["severity_gate"], "blocker")
+        self.reply({"findings": [f("blocker", "bug.py", 2, "boom")]})
+        self.assertTrue(self.last(self.review("--severity-gate", "blocker", task="T-rv10")).startswith("fix_required: true"))
+
+    def test_the_minor_gate_stops_at_any_finding_and_a_clean_review_still_passes(self):
+        self.reply({"findings": [f("minor", "bug.py", 1, "name")]})
+        self.assertTrue(self.last(self.review("--severity-gate", "minor", task="T-rv11")).startswith("fix_required: true"))
+        self.reply({"findings": []})
+        self.assertTrue(self.last(self.review("--severity-gate", "minor", task="T-rv12")).startswith("fix_required: false"))
+
+    def test_the_default_gate_is_major_as_before(self):
+        self.reply({"findings": [f("major", "bug.py", 2, "maybe", "")]})
+        self.assertTrue(self.last(self.review(task="T-rv13")).startswith("fix_required: false"))
+        self.assertEqual(self.result()["severity_gate"], "major")
+
+    def test_a_delta_review_carries_a_prior_finding_only_if_it_blocks_at_the_gate(self):
+        sha = git(self.repo, "rev-parse", "HEAD")
+        commit(self.repo, "fix.py", "x = 1\n", "fix")
+        prior = os.path.join(self.root, "prior.json")
+        with open(prior, "w") as fh:
+            json.dump({"findings": [dict(f("minor", "bug.py", 1, "name"), reviewer="openai")]}, fh)
+        self.reply({"prior": [{"id": 1, "status": "not_fixed"}], "findings": []})
+        self.assertTrue(self.last(self.review("--since", sha, "--prior", prior, task="T-rv14")).startswith("fix_required: false"))
+        self.assertTrue(self.last(self.review("--since", sha, "--prior", prior, "--severity-gate", "minor", task="T-rv15")).startswith("fix_required: true"))
+
+    def test_families_picks_the_pool_and_a_codex_alias_means_openai(self):
+        self.reply({"findings": []})
+        r = self.review("--families", "kimi,codex", task="T-rv16")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("chosen=['openai']", r.stderr)
+
+    def test_families_that_are_not_available_leave_no_reviewer(self):
+        self.reply({"findings": []})
+        r = self.review("--families", "kimi", task="T-rv17")
+        self.assertEqual(r.returncode, 2, r.stderr + r.stdout)
+        self.assertIn("chosen=[]", r.stderr)
+
+    def test_an_unknown_family_is_refused_by_name(self):
+        r = self.review("--families", "openai,bogus", task="T-rv18")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("bogus", r.stderr)
+
+    def test_the_builder_family_is_still_left_out_of_the_named_ones(self):
+        self.reply({"findings": []})
+        r = self.review("--families", "openai", "--builder", "openai", task="T-rv19")
+        self.assertEqual(r.returncode, 2, r.stderr + r.stdout)
+
+
+class Families(unittest.TestCase):
+    def setUp(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("forge_review_script", os.path.join(BIN, "review"))
+        spec = importlib.util.spec_from_loader("forge_review_script", loader)
+        self.mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.mod)
+
+    def test_a_list_keeps_its_order_resolves_aliases_and_drops_repeats(self):
+        self.assertEqual(self.mod.pick_families("codex, kimi,openai ,claude"), ["openai", "kimi", "anthropic"])
+        self.assertEqual(self.mod.pick_families(""), [])
+
+    def test_an_unknown_name_exits(self):
+        with self.assertRaises(SystemExit):
+            self.mod.pick_families("openai,gemini")
+
+    def test_the_global_default_lists_the_families_in_the_order_review_tries_them(self):
+        default = json.load(open(os.path.join(BIN, "..", "reference", "orchestration.json")))
+        review = next(n for n in default["nodes"] if n["kind"] == "Review")
+        self.assertEqual(review["reviewers"], list(self.mod.RUNNERS))
 
 
 if __name__ == "__main__":

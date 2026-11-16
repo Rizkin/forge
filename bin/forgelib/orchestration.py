@@ -44,6 +44,31 @@ BLOCK = re.compile(r"```forge-orchestration[ \t]*\n(.*?)\n```", re.S)
 HEADING = "## Orchestration override"
 
 
+# What a node added from the editor's library starts as (its id is chosen by the editor). Every kind in KINDS has one; a test keeps them valid.
+STARTER = {
+    "Doc": {"agent": {"model": "opus"}},
+    "Brief": {},
+    "Build": {"agent": {"tier": "task", "route": "auto"}, "max_turns": {"default": 40}, "skills": True},
+    "Ralph": {"runs": 3, "loops": 2, "judge_model": "glm-5.3", "takeover_tier": 2, "when": "tier_4"},
+    "Check": {"command": "task_check", "on_fail": "fix"},
+    "Review": {"reviewers": ["kimi", "zai"], "max_reviewers": 2, "severity_gate": "major"},
+    "Fix": {"agent": {"tier": "task", "route": "auto"}, "max_rounds": 3, "loop_to": "check"},
+    "Verify": {"agent": {"model": "opus"}, "verify_skills": True, "on_fail": "fix", "on_fail_after_cap": "hard_stop"},
+    "PR": {"blast_radius": "opus"},
+    "CI": {"on_fail_after_cap": "hard_stop"},
+    "Merge": {"method": "squash"},
+    "Gate": {"gate": "CHECKPOINT", "when": "always"},
+}
+
+
+def schema():
+    """What the editor builds its forms from: every kind and the fields it takes, and every enum validate() checks against."""
+    return {"kinds": {k: sorted(v) for k, v in KINDS.items()}, "common": sorted(COMMON), "when": list(WHEN), "on_fail": list(ON_FAIL),
+            "after_cap": list(AFTER_CAP), "families": list(FAMILIES), "severity": list(SEVERITY), "methods": list(METHODS), "blast": list(BLAST),
+            "retry_turns": list(RETRY_TURNS), "fix_cap": FIX_CAP, "fix_cap_spike": FIX_CAP_SPIKE, "agent": sorted(AGENT), "top": sorted(TOP),
+            "starter": copy.deepcopy(STARTER)}
+
+
 def default_path(forge_dir=None):
     return os.path.join(forge_dir or common.FORGE, "reference", "orchestration.json")
 
@@ -227,6 +252,20 @@ def merge(levels):
                 else:
                     hit[k] = copy.deepcopy(v)
     return base, problems
+
+
+def origins(levels):
+    """{node id: the highest level that names it} for [global, project or None, task or None]: where the editor's "inherited from" marks come from."""
+    out = {}
+    for i, lv in enumerate(levels):
+        if not isinstance(lv, dict):
+            continue
+        for n in lv.get("nodes") or []:
+            if isinstance(n, dict) and "id" in n:
+                out[n["id"]] = LEVELS[i]
+        for nid in lv.get("patch") or {}:
+            out[nid] = LEVELS[i]
+    return out
 
 
 def canonical(doc):

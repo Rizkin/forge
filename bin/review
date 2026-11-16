@@ -2,15 +2,19 @@
 """forge reviewer adapter.
 
 usage: review [--base BRANCH] [--n N] [--builder FAMILY] [--session FAMILY]
+              [--families LIST] [--severity-gate blocker|major|minor]
               [--prompt TEXT] [--out DIR] [--prompt-only] [--list]
               [--since SHA --prior FILE]            # re-review of a fix: only SHA...HEAD, against the earlier findings
 Collects the diff (git diff BASE...HEAD), refuses to send secrets, fans out to
 reviewer families other than the session's and the builder's, prints findings.
 Secret values are never printed or written.
 Reviewers reply in JSON (forgelib/findings.py). A reply that does not parse is that reviewer failing, never "no findings".
+--families picks the reviewer families, in priority order, from a comma list (codex = openai, claude = anthropic); the session's and the
+builder's family are still left out. Without it the pool is every available family.
 Writes <out>/<reviewer>.md and <out>/findings.json; the last stdout line is the gate, computed here and not by the caller:
   fix_required: true|false (blockers N, majors proven N, majors unproven N, minors N, deferred N)
 True = a blocker, or a major with evidence (a failing test or command output). Everything else belongs under Follow-ups.
+--severity-gate moves that line: blocker = only blockers, major = the rule above (default), minor = any finding.
 With --since, new findings on files outside the fix diff are deferred, and an earlier blocker or proven major that is not_fixed
 (or that no reviewer answered for) is carried into findings.json and keeps fix_required true.
 """
@@ -138,6 +142,19 @@ def r_zai(prompt, cfg, env):
 
 RUNNERS = {"openai": r_openai, "kimi": r_kimi, "anthropic": r_anthropic, "zai": r_zai}
 BINS = {"openai": "codex", "kimi": "kimi", "anthropic": "claude", "zai": None}
+ALIASES = {"codex": "openai", "claude": "anthropic"}
+
+
+def pick_families(spec):
+    """The families named in a --families list, in order, aliases resolved, duplicates dropped. SystemExit on an unknown name."""
+    out = []
+    for x in (s.strip() for s in (spec or "").split(",") if s.strip()):
+        fam = ALIASES.get(x, x)
+        if fam not in RUNNERS:
+            sys.exit(f"FAIL: --families: unknown family {x!r} (one of {', '.join(sorted(RUNNERS) + sorted(ALIASES))})")
+        if fam not in out:
+            out.append(fam)
+    return out
 
 
 def available(name, cfg, env):
@@ -157,10 +174,10 @@ def changed_files(since):
     return [n for n in r.stdout.split() if not SKIP_FILES.search(n)]
 
 
-def gate(out, answered, prior, fix_files, phase, tele):
+def gate(out, answered, prior, fix_files, phase, tele, severity_gate="major"):
     """Compute fix_required from the reviewers' parsed replies, write <out>/findings.json, log it, and return the line to print.
-    fix_files is None for a full review. In a re-review, new findings outside the fix diff are deferred, and an earlier blocker or
-    proven major stays open (carried into findings.json) unless every reviewer that answered for it says fixed."""
+    fix_files is None for a full review. In a re-review, new findings outside the fix diff are deferred, and an earlier finding that
+    blocks at `severity_gate` stays open (carried into findings.json) unless every reviewer that answered for it says fixed."""
     tagged = [dict(x, reviewer=name) for name, parsed in answered for x in parsed["findings"]]
     deferred, status = [], []
     if fix_files is not None:
@@ -168,14 +185,14 @@ def gate(out, answered, prior, fix_files, phase, tele):
         for i, p in enumerate(prior, 1):
             said = [s["status"] for _, parsed in answered for s in parsed["prior"] if s["id"] == i]
             status.append({"id": i, "status": "fixed" if said and all(s == "fixed" for s in said) else "not_fixed"})
-        tagged = [dict(p, carried=True) for p, s in zip(prior, status) if s["status"] == "not_fixed" and findings.needs_fix(p)] + tagged
-    need = findings.fix_required(tagged)
+        tagged = [dict(p, carried=True) for p, s in zip(prior, status) if s["status"] == "not_fixed" and findings.needs_fix(p, severity_gate)] + tagged
+    need = findings.fix_required(tagged, severity_gate)
     c = findings.counts(tagged)
     c["deferred"] = len(deferred)
     line = (f"fix_required: {'true' if need else 'false'} (blockers {c['blockers']}, majors proven {c['majors_proven']}, "
             f"majors unproven {c['majors_unproven']}, minors {c['minors']}, deferred {c['deferred']})")
     with open(os.path.join(out, "findings.json"), "w") as f:
-        json.dump({"findings": tagged, "deferred": deferred, "prior": status, "fix_required": need, "counts": c}, f, indent=1)
+        json.dump({"findings": tagged, "deferred": deferred, "prior": status, "fix_required": need, "counts": c, "severity_gate": severity_gate}, f, indent=1)
     ledger.event(phase, "findings", "fail" if need else "pass", line.split(": ", 1)[1], **tele)
     if OBS["step"]:
         OBS["step"].set(fix_required=need, blockers=c["blockers"], majors=c["majors_proven"] + c["majors_unproven"], minors=c["minors"],
@@ -187,6 +204,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="main")
     ap.add_argument("--n", type=int)
+    ap.add_argument("--families", default="", help="comma list of reviewer families in priority order (codex=openai, claude=anthropic)")
+    ap.add_argument("--severity-gate", default="major", choices=findings.GATES, help="lowest severity that makes fix_required true")
     ap.add_argument("--builder", default="")
     ap.add_argument("--session", default="")
     ap.add_argument("--prompt", default="")
@@ -217,7 +236,8 @@ def main():
     n = a.n or cfg.get("forge", {}).get("fan_out", 3)
     excluded = {session, a.builder} - {""}
     rcfg = cfg["reviewers"]
-    pool = [x for x in RUNNERS if x not in excluded and available(x, rcfg, env)]
+    wanted = pick_families(a.families) or list(RUNNERS)
+    pool = [x for x in wanted if x not in excluded and available(x, rcfg, env)]
     chosen = pool[:n]
     print(f"session={session} builder={a.builder or '-'} pool={pool} chosen={chosen}", file=sys.stderr)
     if len(chosen) < n:
@@ -288,7 +308,7 @@ def main():
     print(f"\nreviews saved in {out}", file=sys.stderr)
     answered = [(name, parsed) for name, status, _, parsed in results if status == "ok" and parsed is not None]
     if answered and not a.prompt_only:
-        print(gate(out, answered, prior, fix_files if a.since else None, a.phase, tele))
+        print(gate(out, answered, prior, fix_files if a.since else None, a.phase, tele, a.severity_gate))
     sys.exit(0 if any(s == "ok" for _, s, _, _ in results) else 1)
 
 

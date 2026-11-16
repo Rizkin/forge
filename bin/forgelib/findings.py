@@ -49,13 +49,20 @@ def parse(text):
     return None if got is None else got["findings"]
 
 
-def needs_fix(finding):
-    return finding["severity"] == "blocker" or (finding["severity"] == "major" and bool(finding["evidence"].strip()))
+GATES = ("blocker", "major", "minor")
 
 
-def fix_required(found):
-    """Any blocker, or any major that carries evidence (a failing test or command output)."""
-    return any(needs_fix(x) for x in found)
+def needs_fix(finding, gate="major"):
+    """Does this finding block? The review node's `severity_gate` says from where: `blocker` = only blockers; `major` (the default, and
+    the rule before the gate was configurable) = a blocker or a major that carries evidence; `minor` = any finding at all."""
+    if gate == "minor":
+        return True
+    return finding["severity"] == "blocker" or (gate == "major" and finding["severity"] == "major" and bool(finding["evidence"].strip()))
+
+
+def fix_required(found, gate="major"):
+    """Any finding that blocks at `gate` (see needs_fix)."""
+    return any(needs_fix(x, gate) for x in found)
 
 
 def counts(found):

@@ -5,14 +5,14 @@ runner state and ledger go through the filters in uispool.py. Reading never writ
 only thing here that writes is `activity_append`.
 """
 import json, os, re, time, urllib.request
-from . import common, events, ledger, orchestration as orch, stack, uiroles, uispool, vault
+from . import common, events, ledger, orchestration as orch, orchsave, prompts, rolesedit, skills as skillslib, stack, uiroles, uispool, vault
 
 LISTING_TTL_S = 15
 IDLE_ALERT_S = 1800
 TASK_ID = re.compile(r"^([A-Za-z]+-\d+[A-Za-z]?)\b")
 STAGES = {"preflight": "Preflight", "build": "Build", "check": "Check", "review": "Review", "fix": "Fix", "verify": "Verify"}
 TELEMETRY = ("tokens_total", "cost_usd", "attempts", "fix_rounds", "fallthroughs", "turn_limit_stops", "resumes", "review_rounds", "idle_min", "spend_warning")
-RUNNING_STATES = ("Preflight", "Build", "Check", "Review", "Fix", "Verify")
+ENDED_STATES = ("Ready", "Stopped", "Paused", "AwaitingGate")  # any other stage, a node id or a legacy stage name, is a run in progress
 STATUSES = ("todo", "doing", "blocked", "done")
 
 
@@ -254,7 +254,7 @@ def live(ctx, project):
         spans = list(sp["spans"].values())
         open_ = [s for s in spans if s["end"] is None]
         st = runner.get(tid)
-        runner_active = bool(st) and st.get("stage") in RUNNING_STATES
+        runner_active = bool(st) and bool(st.get("stage")) and st.get("stage") not in ENDED_STATES
         if not open_ and not runner_active:
             continue
         root = next((s for s in open_ if s["name"] == "task"), None)
@@ -375,7 +375,8 @@ def orchestration(ctx, project, tid=None):
     need_project(ctx, project)
     loaded = orch.load(project, tid, cfg=ctx.cfg)
     out = {"project": project, "task": tid, "merged": loaded["merged"], "levels": loaded["levels"], "problems": loaded["problems"],
-           "validation": loaded["validation"], "digest": loaded["digest"], "approved": loaded["approved"], "table": orch.render_table(loaded["merged"])}
+           "validation": loaded["validation"], "digest": loaded["digest"], "approved": loaded["approved"], "table": orch.render_table(loaded["merged"]),
+           "schema": orch.schema(), "edit": _edit_state(ctx, project, tid)}
     if tid:
         trow = _task_row(_find_task(ctx, project, tid))
         sp = uispool.spool_tasks(project).get(tid, {"spans": {}, "points": []})
@@ -384,24 +385,27 @@ def orchestration(ctx, project, tid=None):
         st = uispool.runner_states(project).get(tid) or {}
         hist = st.get("history", [])
         rows = []
+        orch_run = bool(st.get("orch_digest"))  # a run the orchestration drives names its spans and history after the node id
         for n in loaded["merged"]["nodes"]:
-            stage = STAGES.get(n["id"])
-            runs = [h for h in hist if stage and h[0] == stage]
-            node_spans = [s for s in spans if stage and s["name"] == f"node.{stage}"]
+            legacy = STAGES.get(n["id"])
+            names = {n["id"], legacy} - {None}  # a run before the orchestration used the capitalised stage names
+            stage = n["id"] if (orch_run or legacy is None) else legacy
+            runs = [h for h in hist if h[0] in names]
+            node_spans = [s for s in spans if s["name"] in {f"node.{x}" for x in names}]
             calls = [s for s in spans if s["name"] == "model.call" and any(_descends(by, s, ns["id"]) for ns in node_spans)]
             models = sorted({s["attrs"].get("model") for s in calls if s["attrs"].get("model")})
             routes = sorted({s["attrs"].get("route") for s in calls if s["attrs"].get("route")})
             running = any(s["end"] is None for s in node_spans)
             if not _applies(n, trow["tier"], trow["work_class"]):
                 status = "not applicable to this task"
-            elif not stage:
-                status = "not run by the runner yet"
             elif running:
                 status = "running"
             elif runs:
                 status = "done"
-            elif st.get("stage") == stage:
+            elif st.get("stage") in names:
                 status = "next"
+            elif not (orch_run or legacy):
+                status = "not run by the runner yet"
             else:
                 status = "pending"
             diffs = []
@@ -423,7 +427,61 @@ def roles(ctx, project):
     b = board(ctx, project)
     lv = live(ctx, project)
     merged = orch.load(project, cfg=ctx.cfg)["merged"]
-    return uiroles.build(ctx.cfg, project, b["tasks"], merged, live_ids={t["id"] for t in lv["tasks"]})
+    out = uiroles.build(ctx.cfg, project, b["tasks"], merged, live_ids={t["id"] for t in lv["tasks"]})
+    root = os.path.join(common.vault_forge(ctx.cfg), project)
+    out.update(note_sha=vault.sha256_file(os.path.join(root, "Roles.md")), approved=orchsave.project_approved(ctx.cfg, project),
+               pending_change=rolesedit.pending_of(ctx.cfg, project), labels=list(uiroles.LABELS),
+               editable=[{"id": t["id"], "title": t["title"], "status": t["status"], "roles": t["roles"], "skills": t["skills"],
+                          "verify_skills": t["verify_skills"], "note_sha": vault.sha256_file(os.path.join(root, t["rel"]))} for t in b["tasks"]])
+    return out
+
+
+def skills_search(ctx, q, top=10):
+    """/api/skills/search: skills ranked for a need, from the verified local store (the same code as `bin/skills search`)."""
+    if not isinstance(q, str) or not q.strip() or len(q) > 200:
+        raise ValueError("q= is required (at most 200 characters)")
+    try:
+        index = skillslib.load_index(skillslib.settings(ctx.cfg)["store"])
+        hits = skillslib.search(index, q, max(1, min(int(top or 10), 25)))
+    except (skillslib.SkillError, OSError) as ex:
+        raise NotFound(str(ex)[:160])
+    return {"query": q, "hits": [{k: h.get(k) for k in ("key", "score", "words", "license", "description")} for h in hits]}
+
+
+def skills_role(ctx, name, top=5):
+    """/api/skills/role: the nearest catalog roles for a name (the same code as `bin/skills role`)."""
+    if not isinstance(name, str) or not name.strip() or len(name) > 200:
+        raise ValueError("name= is required (at most 200 characters)")
+    try:
+        index = skillslib.load_index(skillslib.settings(ctx.cfg)["store"])
+        got = skillslib.nearest_roles(index, name, max(1, min(int(top or 5), 10)))
+    except (skillslib.SkillError, OSError) as ex:
+        raise NotFound(str(ex)[:160])
+    return {"name": name, "roles": [{k: r.get(k) for k in ("row", "role", "category", "score", "status", "gap_note", "skills")} for r in got]}
+
+
+def _edit_state(ctx, project, tid):
+    """What the editor needs besides the pipeline: the notes' hashes (the write guard), any pending change, open proposals, the prompt in force per node."""
+    root = os.path.join(common.vault_forge(ctx.cfg), project)
+    task_note = vault.find_task_note(ctx.cfg, project, tid) if tid else None
+    ld = orch.load(project, tid, cfg=ctx.cfg)
+    nodes = ld["merged"].get("nodes", [])
+    glob, proj, tsk = ld["levels"]["global"], ld["levels"]["project"], ld["levels"]["task"]
+    return {"project_sha": vault.sha256_file(os.path.join(root, "Orchestration.md")), "task_sha": vault.sha256_file(task_note) if task_note else None,
+            "above": {"project": glob, "task": orch.merge([glob, proj, None])[0]}, "origins": {"project": orch.origins([glob, proj]), "task": orch.origins([glob, proj, tsk])},
+            "project_level": orch.merge([glob, proj, None])[0],
+            "pending": {"project": orchsave.pending_of(ctx.cfg, project, "project"), "task": orchsave.pending_of(ctx.cfg, project, "task", tid) if tid else None},
+            "proposals": orchsave.list_proposals(),
+            "prompts": [{k: p[k] for k in ("node", "kind", "source", "sha")} for p in (prompts.info(ctx.cfg, project, n["id"], n["kind"]) for n in nodes if n.get("kind") in prompts.KINDS)]}
+
+
+def prompt(ctx, project, node):
+    """/api/prompt: the instruction text of one node, which copy is in force, both texts and the project copy's hash."""
+    need_project(ctx, project)
+    n = next((x for x in orch.load(project, cfg=ctx.cfg)["merged"].get("nodes", []) if x.get("id") == node), None)
+    if not n or n.get("kind") not in prompts.KINDS:
+        raise NotFound(f"no editable prompt for node {node!r}")
+    return prompts.info(ctx.cfg, project, node, n["kind"])
 
 
 def skill(ctx, key):

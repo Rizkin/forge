@@ -11,7 +11,7 @@ _SPOOL = {}   # path -> (mtime_ns, size, parsed)
 _LEDGER = {}  # path -> (mtime_ns, size, rows)
 
 STATE_FIELDS = ("task", "project", "tier", "stage", "attempt", "fix_round", "reviews", "max_fix", "builder_family", "build_outcome",
-                "check_ok", "review_gate", "verify_verdict", "leftovers")
+                "check_ok", "review_gate", "verify_verdict", "leftovers", "orch_digest")
 ROW_FIELDS = ("ts", "task", "phase", "role", "model", "route", "in", "out", "cache_read", "cache_write", "cost_usd", "attempt", "outcome")
 
 

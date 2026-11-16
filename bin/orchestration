@@ -1,22 +1,68 @@
 #!/usr/bin/env python3
-"""forge orchestration: read the pipeline as data (global default, project note, Task override). Read-only: it prints, it never writes the vault.
+"""forge orchestration: read the pipeline as data (global default, project note, Task override). It prints; the only thing it writes is the
+global default, and only through apply-proposal.
 
 usage: orchestration show  --project P [--task T]    # the merged pipeline as a table, the levels found, problems, validation, approval
        orchestration check --project P [--task T]    # validation refusals and merge problems only; exit 1 if there are any
        orchestration note  --project P               # the text of Forge/<P>/Orchestration.md written from the global default (for the note writer)
        orchestration hash  --project P               # sha256 of the project note's JSON block (the approved_hash value), or of the default
+       orchestration apply-proposal FILE [--check] [--confirm-remove-hard-gate]
+                                                     # apply a proposal the UI wrote to $FORGE_STATE_DIR/proposals: validates it, prints the diff,
+                                                     # rewrites reference/orchestration.json. It never commits: review the diff, then commit.
+       orchestration pending --project P [--task T] [--apply | --discard]
+                                                     # the `## Pending change` an approved note is waiting on: show its diff; with --apply (the
+                                                     # user's "approve" in chat) replace the block and the approved hash; with --discard drop it.
 """
 import argparse, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import orchestration as orch
+from forgelib import common, orchestration as orch, orchsave, vault
+
+
+def pending(a):
+    cfg = common.load_cfg()
+    level = "task" if a.task else "project"
+    p = orchsave.pending_of(cfg, a.project, level, a.task)
+    if not p:
+        print("no pending change")
+        return 0
+    print(p["diff"])
+    if not (a.apply or a.discard):
+        print("\n" + ("" if p["base_ok"] else "WARNING: made against an older pipeline; apply will be refused. ") + "pass --apply to apply it (only on the user's approval) or --discard")
+        return 0
+    rel, path, _ = orchsave._paths(cfg, a.project, level, a.task)
+    body = {"project": a.project, "level": level, "task": a.task, "sha": vault.sha256_file(path), "decision": "apply" if a.apply else "discard", "confirmed": True}
+    try:
+        code, out = orchsave.decide(cfg, body)
+    except vault.GuardConflict:
+        print("FAIL: the note changed while this ran; look again")
+        return 1
+    print(out.get("error") or ("applied" if a.apply else "discarded"))
+    return 0 if code == 200 else 1
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("show", "check", "note", "hash"))
-    ap.add_argument("--project", required=True)
+    ap.add_argument("cmd", choices=("show", "check", "note", "hash", "apply-proposal", "pending"))
+    ap.add_argument("--apply", action="store_true", help="pending: apply the change (the user's approval)")
+    ap.add_argument("--discard", action="store_true", help="pending: drop the change")
+    ap.add_argument("file", nargs="?", help="apply-proposal: the proposal file")
+    ap.add_argument("--project")
     ap.add_argument("--task")
+    ap.add_argument("--check", action="store_true", help="apply-proposal: validate and show the diff, write nothing")
+    ap.add_argument("--confirm-remove-hard-gate", action="store_true", help="apply-proposal: accept a proposal that removes or weakens a hard gate")
     a = ap.parse_args()
+    if a.cmd == "apply-proposal":
+        if not a.file:
+            sys.exit("FAIL: apply-proposal needs the proposal file")
+        ok, msg, diff = orchsave.apply_proposal(os.path.expanduser(a.file), confirm_hard_gate=a.confirm_remove_hard_gate, write=not a.check)
+        if diff:
+            print(diff)
+        print(("" if ok else "FAIL: ") + msg)
+        sys.exit(0 if ok else 1)
+    if not a.project:
+        sys.exit(f"FAIL: {a.cmd} needs --project")
+    if a.cmd == "pending":
+        sys.exit(pending(a))
     r = orch.load(a.project, a.task)
     if a.cmd == "note":
         sys.stdout.write(orch.render_note(a.project, r["levels"]["global"]))

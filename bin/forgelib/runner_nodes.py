@@ -6,7 +6,7 @@ A hard stop (verifier FAIL at the cap, CI failing at the cap, a second exit 76, 
 gate file, never Ready. Approve = retry the node that stopped (its counters reset); reject = Stopped.
 """
 import json, os, re, tempfile, time
-from . import agentguard, checks, common, gates, irreversible, vault
+from . import agentguard, checks, common, gates, irreversible, prompts, vault
 
 NOTE_CAP, DIFF_STAT_CAP, CI_TRIES = 6000, 3000, 3
 VERDICT = re.compile(r"^\s*VERDICT:\s*(PASS_NOTES|PASS\+NOTES|PASS|FAIL)\b", re.M)
@@ -21,6 +21,15 @@ BRIEF_RULES = """## Rules for this run (fixed)
 """
 TASK_DOC_RULES = ("Write the Task doc for the Task note below, following the template exactly. Plain words, short sentences, define a term the "
                   "first time you use it. No secrets, no telemetry, no copied source material. Reply with the Markdown document only.")
+VERIFY_RULES = ("VERIFY\nYou are an independent verifier, not the author, working in this Task's worktree with read and shell tools. "
+                "Rerun the checks and run the real behavior: the tests, the type checker and linter if the project has them, and each acceptance "
+                "criterion in the brief. Do not edit anything. Do not start another agent.\n"
+                "PASS: every criterion met. PASS_NOTES: met, with non-blocking notes. FAIL: a criterion is not met, a test fails, or you could not "
+                "run the tests or check a criterion. A linter or type checker that is not installed or not permitted is a note, never a FAIL. "
+                "Run each shell command as its own Bash call: a chained command (&&, ;, |) is refused unless every part of it is allowed.")
+VERDICT_LINE = "End your reply with exactly one line: VERDICT: PASS or VERDICT: PASS_NOTES or VERDICT: FAIL, then the reasons above it."
+BLAST_RULES = ("BLAST_RADIUS\nIn one short paragraph: is this change a one-way or two-way door, who or what is affected if it is wrong, and the "
+               "one fact it is safe because of. Plain words. No preamble.")
 
 
 def _result(out):
@@ -45,6 +54,11 @@ class NodesMixin:
             return
         st = self.st
         common.sh([*self.tools.telemetry, *args, "--project", st.project, "--task", st.task], timeout=20, cwd=st.worktree)
+
+    def instruction(self, default):
+        """The current node's instruction text: the project copy Forge/<project>/Prompts/<node id>.md, else templates/nodes/<kind>.md, else `default`."""
+        n = self.cur or {}
+        return prompts.load(self.cfg, self.st.project, n.get("id"), n.get("kind"), default)
 
     def note_text(self):
         """The Task note as the vault has it, redacted and capped; "" when there is none."""
@@ -109,7 +123,7 @@ class NodesMixin:
         with open(template_path, encoding="utf-8") as f:
             template = f.read()
         model = ((self.cur or {}).get("agent") or {}).get("model", "opus")
-        prompt = f"WRITE_TASK_DOC\n{TASK_DOC_RULES}\n\nTEMPLATE:\n{template}\n\nTASK NOTE ({st.task}):\n{self.note_text()}\n"
+        prompt = f"WRITE_TASK_DOC\n{self.instruction(TASK_DOC_RULES)}\n\nTEMPLATE:\n{template}\n\nTASK NOTE ({st.task}):\n{self.note_text()}\n"
         text, r = self.model_call("claude", prompt, model=model)
         if not text or not text.strip():
             return self.stop(f"the Task doc could not be written (the Opus call failed, exit {r.code}); see logs")
@@ -139,7 +153,7 @@ class NodesMixin:
             with open(st.brief, encoding="utf-8", errors="replace") as f:
                 extra = "\n\n## Extra brief from the caller\n\n" + common.redact_block(f.read(), 20_000)
         text = (f"# Brief for Task {st.task}\n\n## Task note\n\n{self.note_text() or '(no Task note found in the vault)'}\n\n"
-                f"Task doc: {gates.task_doc(st.task)} (read it first).\n\n{BRIEF_RULES}{extra}")
+                f"Task doc: {gates.task_doc(st.task)} (read it first).\n\n{self.instruction(BRIEF_RULES).rstrip(chr(10))}\n{extra}")
         path = os.path.join(self.dir, "brief.md")
         common.write_atomic(path, text)
         st.brief = path
@@ -256,13 +270,7 @@ class NodesMixin:
             return self.verify_failed([f"the Task's check fails (exit {r.code})"])
         check_line = "The Task's check passed." if r.code == 0 else "The Task's check fails only on tests the base commit also fails (not this Task's)."
         skills = self.skills_brief()
-        prompt = ("VERIFY\nYou are an independent verifier, not the author, working in this Task's worktree with read and shell tools. "
-                  "Rerun the checks and run the real behavior: the tests, the type checker and linter if the project has them, and each acceptance "
-                  "criterion in the brief. Do not edit anything. Do not start another agent.\n"
-                  "PASS: every criterion met. PASS_NOTES: met, with non-blocking notes. FAIL: a criterion is not met, a test fails, or you could not "
-                  "run the tests or check a criterion. A linter or type checker that is not installed or not permitted is a note, never a FAIL. "
-                  "Run each shell command as its own Bash call: a chained command (&&, ;, |) is refused unless every part of it is allowed.\n"
-                  "End your reply with exactly one line: VERDICT: PASS or VERDICT: PASS_NOTES or VERDICT: FAIL, then the reasons above it.\n\n"
+        prompt = (f"{self.instruction(VERIFY_RULES)}\n{VERDICT_LINE}\n\n"
                   f"{check_line}\n\nBRIEF:\n{common.redact_block(self.brief_text(), 20_000)}\n"
                   + (f"\nVERIFY SKILLS:\n{skills}\n" if skills else ""))
         model = (n.get("agent") or {}).get("model") or st.verify_model
@@ -295,8 +303,7 @@ class NodesMixin:
         if (self.cur or {}).get("blast_radius", "opus") != "opus":
             return "blast radius: not assessed (off in the orchestration)"
         stat = common.sh(["git", "-C", st.worktree, "diff", "--stat", f"{st.base}...HEAD"], timeout=60)[1][:DIFF_STAT_CAP]
-        prompt = ("BLAST_RADIUS\nIn one short paragraph: is this change a one-way or two-way door, who or what is affected if it is wrong, and the "
-                  "one fact it is safe because of. Plain words. No preamble.\n\n"
+        prompt = (f"{self.instruction(BLAST_RULES)}\n\n"
                   f"DIFF STAT:\n{common.redact_block(stat)}\n\nTASK NOTE:\n{self.note_text()}\n")
         text, _ = self.model_call("claude", prompt, model="opus", timeout=300)
         text = common.redact(text or "", 900)

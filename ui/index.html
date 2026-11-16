@@ -9,6 +9,9 @@
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
 <script src="actions.js" defer></script>
+<script src="orchlogic.js" defer></script>
+<script src="editor.js" defer></script>
+<script src="rolesedit.js" defer></script>
 </head>
 <body>
 <div class="shell">
@@ -37,7 +40,13 @@
 <dialog id="confirm" aria-labelledby="confirmTitle">
   <div class="heading"><h2 id="confirmTitle"></h2></div>
   <p id="confirmText"></p>
-  <div class="chips"><button type="button" class="sub" id="confirmNo">Cancel</button><button type="button" class="key" id="confirmYes">Confirm</button></div>
+  <div class="chips"><button type="button" class="sub" id="confirmNo">Cancel</button><button type="button" class="key" id="confirmYes"><span>Confirm</span></button></div>
+</dialog>
+<dialog id="diffdlg" aria-labelledby="diffTitle">
+  <div class="heading"><h2 id="diffTitle"></h2></div>
+  <p id="diffWarn" class="hint"></p>
+  <pre id="diffBody" tabindex="0"></pre>
+  <div class="chips"><button type="button" class="sub" id="diffLater">Decide later</button><button type="button" class="sub" id="diffDiscard">Discard this change</button><button type="button" class="key" id="diffApply"><span>Apply this change</span></button></div>
 </dialog>
 <dialog id="dlg" aria-labelledby="dlgTitle">
   <div class="heading"><h2 id="dlgTitle"></h2><button type="button" class="sub" id="dlgClose" aria-label="Close">✕</button></div>

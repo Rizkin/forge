@@ -4,7 +4,7 @@ Only the Roles.md fields the UI shows are returned: per role why, owns, covers, 
 commit, match label, what it does not cover). Note bodies are never returned. Skill text comes from the verified local store.
 """
 import os, re
-from . import common, skills as skillslib, vault
+from . import common, pending, skills as skillslib, vault
 
 LABELS = ("EXACT", "RELATED", "NEAREST", "GAP")
 LABELLED = {"Why this project needs it": "why", "Owns": "owns", "Covers (Task ids)": "covers", "Nearest catalog role": "nearest"}
@@ -22,6 +22,8 @@ def _row(line):
 def parse(text):
     """{"roles": [...], "verifier": [keys], "pending": [lines], "intro": [lines], "unknown": [(line number, text)]}.
     Every line is accounted for: a line the parser does not recognise lands in `unknown` (the handoff's no-unknown-lines check)."""
+    if pending.HEADING in text:  # a proposed Roles.md waits in its own section; its lines are not part of the roles
+        text = pending.strip(text)
     fm, body = vault.split_note(text)
     off = text.replace("\r\n", "\n").count("\n") - body.count("\n")
     out = {"roles": [], "verifier": [], "pending": [], "intro": [], "unknown": [], "project": fm.get("project", ""), "type": fm.get("type", "")}

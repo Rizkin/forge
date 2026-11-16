@@ -149,6 +149,35 @@ dl.fields dd{margin:0;overflow-wrap:anywhere}
 dialog{width:min(780px,94vw);max-height:90vh;overflow:auto;background:var(--panel);color:var(--fg);border:1px solid #46505b;border-top:3px solid var(--action);border-radius:6px;padding:24px}
 dialog::backdrop{background:#06080bcf}
 dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,Consolas,monospace;margin:12px 0 0;max-height:60vh;overflow:auto}
+.editor .tabs button.tab[aria-pressed=true]{border-color:var(--action);color:var(--action)}
+.ctl{display:grid;gap:3px;font-size:13px;min-width:0}
+.ctl>span{color:var(--muted);font-size:12px}
+.ctl.check{display:flex;align-items:center;gap:8px}
+.ctl.check input{min-height:24px;width:24px}
+.ctls{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:10px 14px;margin:10px 0}
+.ctls textarea,.panel textarea{width:100%;font:13px/1.45 ui-monospace,Consolas,monospace;min-height:80px}
+.sub-form{border:1px solid var(--line);border-radius:4px;padding:10px 12px;margin:10px 0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:8px 14px}
+.sub-form legend{color:var(--muted);font-size:12px;padding:0 6px}
+.elist{list-style:none;margin:12px 0;padding:0;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+.erow{display:grid;grid-template-columns:44px minmax(0,1fr) auto auto auto auto auto;gap:8px;align-items:center;padding:4px 10px;border-top:1px solid var(--line);background:#14171d;box-shadow:inset 3px 0 var(--tone,var(--open))}
+.erow:first-child{border-top:0}
+.erow.on{background:#20242c}
+.erow.bad{box-shadow:inset 3px 0 var(--blocked)}
+.erow .pick{text-align:left;padding:4px 6px;min-height:44px;color:var(--fg);min-width:0}
+.erow .pick strong{display:block;overflow-wrap:anywhere}
+.erow .pick small{color:color-mix(in srgb,var(--tone,var(--open)) 65%,white);font-size:10px}
+.erow .grip{justify-content:center;padding:0;cursor:grab;font-size:18px}
+.refusals{list-style:none;margin:8px 0;padding:8px 12px;border:1px solid var(--blocked);border-left-width:3px;border-radius:4px;color:var(--fg)}
+.refusals li{margin:3px 0;overflow-wrap:anywhere}
+.listed ol{list-style:none;margin:6px 0;padding:0;display:grid;gap:4px}
+.listed li{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.listed li span{min-width:90px}
+.hits{list-style:none;margin:8px 0;padding:0;display:grid;gap:8px}
+.hits li{border:1px solid var(--line);border-radius:4px;padding:8px 12px;background:#14171d}
+.skillrow{border-top:1px solid var(--line);padding-top:8px}
+.savebar{margin-top:14px}
+code{font:12px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+@media(max-width:620px){.erow{grid-template-columns:44px minmax(0,1fr) auto;row-gap:2px}.erow .status{grid-column:2}.erow>.sub:not(.grip){grid-row:2}}
 @media(max-width:1060px){.shell{grid-template-columns:175px 1fr}.metrics{grid-template-columns:repeat(3,1fr)}.kanban{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:800px){.shell{display:block}.rail{flex-direction:row;align-items:center;padding:5px 12px;border-right:0;border-bottom:1px solid var(--line);gap:4px;flex-wrap:wrap}.logo{margin:0 8px 0 0;font-size:19px}.logo i{width:20px;height:18px}.rail h2,.railfoot{display:none}#nav{flex-direction:row;flex-wrap:wrap;gap:2px}.nav{width:auto;font-size:12px;padding:5px 8px;gap:4px}.content{padding-top:16px}.hero canvas{width:40%}.timeline li{grid-template-columns:1fr 70px}.timeline .bars{grid-column:1/-1}}
 @media(max-width:620px){.tablewrap table{min-width:600px}.crumb{font-size:10px}.tool{font-size:11px;padding:0 8px}.hero{padding:18px;min-height:120px}.hero canvas{width:28%;opacity:.7}.hero p{max-width:76%}.hero h1{font-size:30px}.metrics{grid-template-columns:1fr 1fr}.metric{padding:10px 12px}.metric strong{font-size:26px}.listhead{display:none}.row{grid-template-columns:minmax(0,1fr) auto;gap:6px;padding:12px}.row .tier,.row .live{display:none}.filters{gap:6px}.filters input{width:100%}.heading h2{font-size:23px}.logo{gap:4px}.nav i{display:none}.bottom{align-items:flex-start}.kanban{grid-template-columns:1fr}.grow{grid-template-columns:90px 1fr}.card dl{grid-template-columns:1fr}dl.fields{grid-template-columns:1fr}.tree ul{padding-left:10px}.bar{width:70px}}

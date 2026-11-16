@@ -1,15 +1,16 @@
 """The HTTP server behind `bin/ui`: 127.0.0.1 only, static files from ui/ plus the JSON endpoints in uidata.py and uiwrite.py.
 
-GET reads. Two POST endpoints write (uiwrite.py): /api/command and /api/task/fields. A POST needs the Host header to be this server's own
+GET reads. The POST endpoints write: /api/command and /api/task/fields (uiwrite.py), and the editors' /api/orchestration, /api/orchestration/decide,
+/api/roles, /api/roles/decide and /api/prompt (uiedit.py). A POST needs the Host header to be this server's own
 address (DNS rebinding), an Origin that is the UI's own page, and the per-start token this server embeds in the page it serves (a page on
 another site can send neither); every other method, and POST anywhere else, answers 405. The log has the method, path and status of
 each request, nothing else.
 """
-import hmac, json, os, secrets, signal, threading, time
+import hmac, json, os, secrets, signal, socket, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: F401
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import common, events, uidata, uiwrite
+from . import common, events, uidata, uiedit, uiwrite
 
 UI_DIR = os.path.join(common.FORGE, "ui")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".wav": "audio/wav",
@@ -42,6 +43,15 @@ def api(ctx, path, q):
             return 200, uidata.activity(ctx, one("project"))
         if name == "skill":
             return 200, uidata.skill(ctx, one("key"))
+        if name in ("skills/search", "skills/role"):
+            arg = one("q" if name == "skills/search" else "name")
+            if not arg or len(arg) > 200:
+                return 400, {"error": ("q" if name == "skills/search" else "name") + "= is required (at most 200 characters)"}
+            return 200, (uidata.skills_search if name == "skills/search" else uidata.skills_role)(ctx, arg, one("top"))
+        if name == "prompt":
+            if not one("project") or not one("node"):
+                return 400, {"error": "project= and node= are required"}
+            return 200, uidata.prompt(ctx, one("project"), one("node"))
         if name in ("gates", "command"):
             if not one("project"):
                 return 400, {"error": "project= is required"}
@@ -70,7 +80,9 @@ def api(ctx, path, q):
 
 
 MAX_BODY = 65536
-POSTS = {"/api/command": ("command", uiwrite.command), "/api/task/fields": ("task.fields", uiwrite.fields)}
+POSTS = {"/api/command": ("command", uiwrite.command), "/api/task/fields": ("task.fields", uiwrite.fields),
+         "/api/orchestration": ("orchestration", uiedit.orchestration), "/api/orchestration/decide": ("orchestration.decide", uiedit.orch_decide),
+         "/api/roles": ("roles", uiedit.roles), "/api/roles/decide": ("roles.decide", uiedit.roles_decide), "/api/prompt": ("prompt", uiedit.prompt)}
 
 
 def make_handler(ctx, ui_dir, port, token):
@@ -102,6 +114,21 @@ def make_handler(ctx, ui_dir, port, token):
         def _json(self, code, obj):
             self._send(code, json.dumps(obj).encode(), "application/json")
 
+        def _linger(self):
+            """After an early refusal, read and drop what the client is still sending (at most 1 MB, 1 s): closing with unread data resets the
+            connection under the answer, and a client that is mid-upload then never sees the 413."""
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(1.0)
+                left = 1 << 20
+                while left > 0:
+                    chunk = self.connection.recv(65536)
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            except OSError:
+                pass
+
         def _refuse_method(self):
             self._send(405, json.dumps({"error": "GET only here; the two write endpoints take POST"}).encode(), "application/json", [("Allow", "GET")])
 
@@ -116,6 +143,7 @@ def make_handler(ctx, ui_dir, port, token):
             def refuse(code, why):
                 uidata.activity_append("write", what, "refused: " + why)
                 self._json(code, {"error": "refused: " + why})
+                self._linger()
             if self.headers.get("Host", "") not in allowed_hosts:
                 return refuse(403, "host")
             if self.headers.get("Origin", "") not in allowed_origins:

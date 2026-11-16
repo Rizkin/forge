@@ -1,7 +1,7 @@
 """What the UI may change: commands for the scheduler and Task frontmatter fields. Standard library only.
 
     command(ctx, body)       POST /api/command       -> (status, object): one JSON file in the scheduler's inbox
-    fields(ctx, body)        POST /api/task/fields   -> (status, object): five Task keys, through the vault's hash guard
+    fields(ctx, body)        POST /api/task/fields   -> (status, object): six Task keys, through the vault's hash guard
     command_result(ctx, project, id), gates(ctx, project)    the read side of the two
 
 The server (uiserver.py) has already checked Host, Origin and the per-start token. Here: kill and gate answers must carry
@@ -10,12 +10,14 @@ activity log. A field edit sends the sha256 of the note as the page read it; if 
 """
 import json, os, re
 
-from . import common, events, lanes, render, tasknote, uidata, vault
+from . import common, events, lanes, orchsave, render, tasknote, uidata, vault
 
 COMMANDS = ("kill", "pause", "resume", "relaunch", "tier", "gate", "stop", "drain")
 CONFIRMED = ("kill", "gate")
 NO_TASK = ("stop", "drain")
-FIELDS = ("status", "tier", "blocked_by", "roles", "skills")
+FIELDS = ("status", "tier", "blocked_by", "roles", "skills", "verify_skills")
+CAPS = {"skills": 3, "verify_skills": 1}  # per Task, as stages/2-specify.md says; `bin/build` and the verifier inject no more than this
+APPROVED = ("roles", "skills", "verify_skills")  # what G2 approved: after it these need the second click (a before and after dialog)
 ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 ITEM = re.compile(r'^[^"\\\n\r]{1,200}$')
 CMD_ID = re.compile(r"^[0-9a-f-]{8,64}$")
@@ -98,6 +100,8 @@ def _checked(fields_):
                 return None, f"{k} must be a list of at most 20 short strings without quotes"
             if k == "blocked_by" and not all(ID.match(x) for x in v):
                 return None, "blocked_by must be a list of Task ids"
+            if k in CAPS and len(v) > CAPS[k]:
+                return None, f"{k} takes at most {CAPS[k]} entr{'y' if CAPS[k] == 1 else 'ies'} per Task"
         out[k] = v
     return out, None
 
@@ -118,6 +122,9 @@ def fields(ctx, body):
         return _bad(str(ex), 404)
     rel = f"{project}/{n['rel']}"
     names = ",".join(sorted(values))
+    held = [k for k in APPROVED if k in values and values[k] != (n["fm"].get(k) if isinstance(n["fm"].get(k), list) else [])]
+    if held and body.get("confirmed") is not True and orchsave.project_approved(ctx.cfg, project):
+        return _bad(f"{', '.join(held)} were approved at G2: changing them needs confirmed: true (the second click of the before-and-after dialog)", 400)
     try:
         with open(n["path"], "rb") as f:
             raw = f.read()

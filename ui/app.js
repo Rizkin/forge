@@ -403,14 +403,15 @@ function roles() {
   const r = S.data.roles;
   if (!r) return emptyMsg('Loading…');
   if (!r.found) return h('div', {}, h('div', {class: 'heading'}, h('h2', {}, 'Roles & Skills')), emptyMsg('This project has no Roles.md yet. Stage 2 writes it.'));
-  const sub = ['roles', 'skills', 'matrix'].includes(S.route.sub) ? S.route.sub : 'roles';
+  const sub = ['roles', 'skills', 'matrix', 'edit'].includes(S.route.sub) ? S.route.sub : 'roles';
   const byRule = {};
   r.mismatches.forEach(m => (byRule[m.rule] = byRule[m.rule] || []).push(m));
   const mis = r.mismatches.length ? h('div', {class: 'panel warn', role: 'region', 'aria-label': 'Mismatches'}, h('h3', {}, r.mismatches.length + ' mismatch' + (r.mismatches.length === 1 ? '' : 'es')),
     Object.entries(byRule).map(([n, list]) => h('details', {'data-key': 'mm-' + n}, h('summary', {}, RULES[n] + ' · ' + list.length), h('ul', {}, list.map(m => h('li', {}, m.text))))))
     : h('div', {class: 'panel'}, 'No mismatches between Roles.md and the Task notes.');
   let body;
-  if (sub === 'roles') body = h('div', {class: 'grid'}, r.roles.map(x => h('section', {class: 'card', tone: x.has_gap ? 'var(--blocked)' : 'var(--done)'},
+  if (sub === 'edit') body = typeof rolesEditView === 'function' ? rolesEditView(r) : emptyMsg('The editor did not load.');
+  else if (sub === 'roles') body = h('div', {class: 'grid'}, r.roles.map(x => h('section', {class: 'card', tone: x.has_gap ? 'var(--blocked)' : 'var(--done)'},
     h('small', {}, x.active ? '● ACTIVE NOW' : 'Role'), h('h3', {}, x.name),
     h('dl', {}, h('dt', {}, 'Why'), h('dd', {}, x.why), h('dt', {}, 'Owns'), h('dd', {}, x.owns), h('dt', {}, 'Nearest catalog role'), h('dd', {}, x.nearest ? 'row ' + x.nearest.row + ' · ' + x.nearest.role + ' · ' + x.nearest.category + ' · ' + x.nearest.status : x.nearest_raw || '–')),
     h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Skill'), h('th', {}, 'Match'))), h('tbody', {}, x.skills.map(s => h('tr', {}, h('td', {}, s.key || h('em', {}, 'no skill'), s.gap_note ? h('div', {class: 'muted'}, s.gap_note) : null), h('td', {}, matchPill(s.match)))))),
@@ -428,7 +429,7 @@ function roles() {
       h('tbody', {}, rows.map(t => h('tr', {}, h('td', {}, h('a', {href: href('task/' + enc(t.id))}, t.id), ' ', stInfo(t.status).label), m.roles.map(x => h('td', {}, t.roles.includes(x) ? (t.cells[x] && t.cells[x].length ? t.cells[x].join(', ') : '(no skill)') : '')), h('td', {}, t.verify.join(', ') || '')))))));
   }
   return h('div', {}, errorPanel(), h('div', {class: 'heading'}, h('h2', {}, 'Roles & Skills'), h('span', {class: 'hint'}, r.roles.length + ' roles · ' + r.skills.length + ' skills')), mis,
-    tabs('roles', [['roles', 'Roles'], ['skills', 'Skills'], ['matrix', 'Matrix']], sub), sub === 'matrix' && S.data.board ? boardFilters(S.data.board) : null, body);
+    tabs('roles', [['roles', 'Roles'], ['skills', 'Skills'], ['matrix', 'Matrix'], ['edit', 'Edit']], sub), sub === 'matrix' && S.data.board ? boardFilters(S.data.board) : null, body);
 }
 
 /* ---------- Orchestration ---------- */

@@ -13,6 +13,9 @@ Forge/<project>/_board.md
 Forge/<project>/_checks.md          # project checks, latest run only
 Forge/<project>/Roles.md            # type: roles, one block per role (templates/roles.md); skill keys and labels only, never skill text
 Forge/<project>/Orchestration.md    # type: orchestration; a forge-orchestration JSON block (the truth) plus its table; approved_at/approved_hash set at G2 (bin/orchestration)
+                                    #   after G2 an edit waits in a `## Pending change` section (proposed JSON, a diff) until the user applies or discards it
+                                    #   in the UI or in chat (`bin/orchestration pending --project P [--apply|--discard]`); a Task note's `## Orchestration override` works the same
+Forge/<project>/Prompts/<node-id>.md # type: prompt; the project copy of a node's instruction text; wins over templates/nodes/<kind>.md (Doc, Brief, Verify, PR)
 Forge/<project>/History.md          # written by bin/telemetry backfill: per Task and per route totals (never by hand)
 Forge/<project>/Epic-<slug>.md      # type: epic, <=40 lines
 Forge/<project>/Story-<slug>.md     # type: story, <=15 lines
