@@ -136,7 +136,10 @@ def set_frontmatter(text, values):
         val = "true" if v is True else "false" if v is False else str(v)
         for i, l in enumerate(fm):
             if re.match(rf"^{re.escape(k)}\s*:", l):
-                fm[i] = f"{k}: {val}"
+                end = i + 1
+                while end < len(fm) and (fm[end].startswith((" ", "\t")) or not fm[end].strip()):
+                    end += 1
+                fm[i:end] = [f"{k}: {val}"]
                 break
         else:
             fm.append(f"{k}: {val}")
