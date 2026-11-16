@@ -100,7 +100,7 @@ def parse_decision(text):
 
 def lock_free(rundir):
     """True when no runner holds this Task's lock (the kernel drops a dead process's lock, so this is the liveness test)."""
-    path = os.path.join(rundir, "lock")
+    path = runner.lock_path(rundir)
     if not os.path.exists(path):
         return True
     fd = os.open(path, os.O_RDWR)

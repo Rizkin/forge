@@ -112,6 +112,13 @@ def run_dir(project, task):
     return common.state_dir("runner", ledger.safe(project), ledger.safe(task))
 
 
+def lock_path(rundir):
+    # The lock inode must survive deletion/recreation of this Task's run folder.
+    parent = os.path.join(os.path.dirname(rundir), ".locks")
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    return os.path.join(parent, os.path.basename(rundir) + ".lock")
+
+
 def load_state(rundir):
     with open(os.path.join(rundir, "state.json")) as f:
         return State(**json.load(f))
@@ -125,7 +132,7 @@ def decide(rundir, decision):
     """Record the user's answer to the gate a Task is waiting at; the next `run` acts on it. False if it is not waiting at one."""
     if decision not in ("approve", "reject"):
         raise ValueError("decision must be approve or reject")
-    fd = acquire(os.path.join(rundir, "lock"))
+    fd = acquire(lock_path(rundir))
     try:
         try:
             st = load_state(rundir)
@@ -328,10 +335,10 @@ class Runner(NodesMixin):
                 st.stage = "Stopped"
         self.save()
 
-    def run(self):
+    def run(self, lock_fd=None):
         """Run until the Task ends ("Ready" or "Stopped") or is held ("Paused", "AwaitingGate"); return the stage.
         Raises Busy if another runner holds the Task."""
-        fd = acquire(os.path.join(self.dir, "lock"))
+        fd = acquire(lock_path(self.dir)) if lock_fd is None else lock_fd
         try:
             self._release()
             while self.st.stage not in TERMINAL and self.st.stage not in HELD:
@@ -341,7 +348,8 @@ class Runner(NodesMixin):
                     break
                 self._step()
         finally:
-            os.close(fd)
+            if lock_fd is None:
+                os.close(fd)
             reap.reap_run(self.run_id, "run_end", self.st.project, self.st.task)
             obs.ship_detached()
         return self.st.stage

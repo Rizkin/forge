@@ -485,7 +485,7 @@ class Recovery(Case):
     def test_a_doing_task_whose_runner_lock_is_held_is_left_alone(self):
         self.add("T-1", status="doing")
         rd = self.set_runner("T-1", "build")
-        fd = os.open(os.path.join(rd, "lock"), os.O_CREAT | os.O_RDWR)
+        fd = os.open(runner.lock_path(rd), os.O_CREAT | os.O_RDWR)
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
             self.lanes()
@@ -966,7 +966,7 @@ class RunnerOwnership(Case):
     def test_the_lane_id_survives_a_scheduler_restart_so_an_adopted_lane_can_still_be_reaped(self):
         self.add("T-1", status="doing")
         rd = self.set_runner("T-1", "build")
-        lock = os.open(os.path.join(rd, "lock"), os.O_CREAT | os.O_RDWR)
+        lock = os.open(runner.lock_path(rd), os.O_CREAT | os.O_RDWR)
         fcntl.flock(lock, fcntl.LOCK_EX)
         sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
         try:
@@ -1136,7 +1136,7 @@ class IdleReasons(Case):
         self.add("T-2", blocked_by=["T-1"])
         self.set_runner("T-1", "build")
         rd = runner.run_dir("p", "T-1")
-        fd = os.open(os.path.join(rd, "lock"), os.O_CREAT | os.O_RDWR)
+        fd = os.open(runner.lock_path(rd), os.O_CREAT | os.O_RDWR)
         fcntl.flock(fd, fcntl.LOCK_EX)
         self.addCleanup(os.close, fd)
         self.lanes()
@@ -1305,7 +1305,7 @@ class Persistence(Case):
     def test_a_running_lane_is_taken_over_after_a_restart_and_its_end_is_handled(self):
         self.add("T-1", status="doing")
         rd = self.set_runner("T-1", "build")
-        lock = os.open(os.path.join(rd, "lock"), os.O_CREAT | os.O_RDWR)
+        lock = os.open(runner.lock_path(rd), os.O_CREAT | os.O_RDWR)
         fcntl.flock(lock, fcntl.LOCK_EX)
         sleeper = subprocess.Popen(["sleep", "60"], start_new_session=True)
         try:
