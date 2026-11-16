@@ -7,7 +7,7 @@ Both are idempotent (run twice, same result) and the vault is only written throu
 read is skipped and reported, never overwritten. Nothing here reads or writes a prompt, a completion or a ledger `reason` text into a span
 or a note: spans carry the row's tokens, route, model, outcome, stage and attempt; History.md carries counts, tokens and minutes.
 """
-import hashlib, json, os
+import fcntl, hashlib, json, os
 from . import common, events, ledger, obs, render, uispool, vault
 
 NUM_FIELDS = (("in", "tokens_in"), ("out", "tokens_out"), ("cache_read", "cache_read"), ("cache_write", "cache_write"))
@@ -66,6 +66,16 @@ def _attrs(row):
 
 
 def obs_backfill(project, dry=False):
+    path = os.path.join(common.state_dir("backfill"), ledger.safe(project) + ".lock")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _obs_backfill(project, dry)
+    finally:
+        os.close(fd)
+
+
+def _obs_backfill(project, dry=False):
     """{"rows", "new", "present", "skipped", "tasks"}. Appends start and end records to each Task's spool file unless `dry`."""
     out = {"rows": 0, "new": 0, "present": 0, "skipped": 0, "tasks": 0}
     for task, path in ledger_files(project):
@@ -73,23 +83,28 @@ def obs_backfill(project, dry=False):
         if not rows:
             continue
         out["tasks"] += 1
-        have = {r["span_id"] for r in obs._read_from(events.spool_path(project, task), 0)[0]}
+        records = obs._read_from(events.spool_path(project, task), 0)[0]
+        starts = {r["span_id"] for r in records if r.get("type") == "start"}
+        ends = {r["span_id"] for r in records if r.get("type") == "end"}
         trace = events.trace_id_for(project, task)
         for row in rows:
             out["rows"] += 1
             ts, sid = _ts(row), span_id_for(row)
             if ts is None:
                 out["skipped"] += 1
-            elif sid in have:
+            elif sid in starts and sid in ends:
                 out["present"] += 1
             else:
                 out["new"] += 1
                 if not dry:
                     attrs, _ = events.sanitize(_attrs(row))
                     base = {"v": events.V, "trace_id": trace, "span_id": sid, "parent_id": None, "name": "model.call", "project": project, "task": task}
-                    events._write(project, task, {**base, "type": "start", "ts": ts, "attrs": attrs})
-                    events._write(project, task, {**base, "type": "end", "ts": ts, "attrs": {"outcome": attrs.get("outcome", "pass")}})
-                have.add(sid)
+                    if sid not in starts:
+                        events._write(project, task, {**base, "type": "start", "ts": ts, "attrs": attrs})
+                    if sid not in ends:
+                        events._write(project, task, {**base, "type": "end", "ts": ts, "attrs": {"outcome": attrs.get("outcome", "pass")}})
+                starts.add(sid)
+                ends.add(sid)
     return out
 
 
