@@ -57,13 +57,18 @@ class Chores(tl.Case):
         self.assertEqual(self.points("quota.limit_hit")[0]["attrs"]["reset_at"], "parsed")
 
     def test_a_valid_answer_is_parsed_by_the_same_parser_and_pauses_until_then(self):
-        self.hit("Usage limit hit. Back after lunch.")
+        self.hit("Usage limit hit. Your allowance returns at 14:30.")  # the code parser needs 'resets'; the model reads this phrase (G-07 L02: it must be in the text)
         self.assertEqual(len(self.chat_calls()), 1)
         until = self.L.s["paused_until"]
         self.assertGreater(until, self.clock.t)
         self.assertLessEqual(until - self.clock.t, 86400 + 60)
         self.assertEqual(self.points("quota.limit_hit")[0]["attrs"]["reset_at"], "parsed")
         self.assertEqual(self.opus.prompts, [], "a usage limit is not escalated")
+
+    def test_a_time_the_model_invents_is_not_in_the_message_so_the_default_backoff_applies(self):
+        self.hit("Usage limit hit. Back after lunch.")  # G-07 L02: the model answers 14:30, the text never says it
+        self.assertAlmostEqual(self.L.s["paused_until"] - self.clock.t, lanes.USAGE_BACKOFF_S, delta=60)
+        self.assertEqual(self.points("quota.limit_hit")[0]["attrs"]["reset_at"], "default")
 
     def test_a_null_answer_a_bad_answer_or_no_server_fall_back_to_the_default_backoff(self):
         for content in ('{"reset": null}', '{"reset": "tomorrow"}', "not json"):

@@ -27,7 +27,7 @@ TASK_TIMEOUT_S = 7200.0
 NOTE_CAP, TAIL_CAP, COUNTS_MAX = 6000, 4000, 20
 DECISIONS = ("retry", "re-tier", "split", "re-spec", "park")
 ID_RE = re.compile(r"^[A-Za-z]+-\d+[a-z]?(?=-|$)")
-RESET_RE = re.compile(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?(?:\s*\(([A-Za-z_]+(?:/[A-Za-z_+-]+)+)\))?", re.I)
+RESET_RE = re.compile(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?(?:\s*\(([A-Za-z_]+(?:/[A-Za-z_+-]+)+|UTC)\))?", re.I)
 KEEP_ENV = {"PATH", "HOME", "TERM", "LANG", "USER", "TMPDIR"}  # TMPDIR: /tmp in WSL is RAM-backed and small; a project can point it at disk
 DROP_ENV = {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"}
 DROP_PREFIX = ("ANTHROPIC_", "ZAI_", "OPENAI_", "OPENROUTER_")
@@ -976,13 +976,18 @@ class Lanes:
             stage, rounds = st.stage, st.fix_round
         if not stage:
             return "", budget
-        key = [stage, rounds]
+        from . import uispool
+        spans = uispool.spool_tasks(self.project).get(tid, {}).get("spans", {}).values()
+        watched = [s for s in spans if s.get("end") is None and s.get("attrs", {}).get("forge.hb")]
+        stale = any(uispool.is_stale(s, self.clock.now()) for s in watched)
+        age = max((self.clock.now() - s["hb"] for s in watched), default=None)
+        key = [stage, rounds, stale]
         have = self.status_lines.get(tid)
         if have and have[0] == key:
             return have[1], budget
         if budget <= 0:
-            return (have[1] if have else lanechores.template(tid, stage, rounds)), budget
-        line, _ = lanechores.status_line(tid, stage, rounds, self.cfg, self.project)
+            return lanechores.template(tid, stage, rounds, stale=stale), budget
+        line, _ = lanechores.status_line(tid, stage, rounds, self.cfg, self.project, stale=stale, hb_age_s=age)
         self.status_lines[tid] = (key, line)
         return line, budget - 1
 

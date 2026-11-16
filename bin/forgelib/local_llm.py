@@ -9,7 +9,8 @@ only files allowed to import this module. Standard library only; every failure f
 Privacy: the model.call span carries names and numbers only. The decision log (decisions.jsonl) is the one place prompt and answer
 text is kept; it is redacted first, mode 600, kept to the last DECISIONS_MAX rows, and nothing ships or reads it but the review jobs.
 """
-import fcntl, json, os, re, time, urllib.request
+import fcntl, ipaddress, json, os, re, time, urllib.error, urllib.parse, urllib.request
+from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 from . import common, events, ledger
 
@@ -18,6 +19,8 @@ DECISIONS_MAX = 5000
 INPUT_CAP = 4000
 OUTPUT_CAP = 2000
 MAX_EXAMPLES = 6
+RESPONSE_MAX = 65536
+OUTPUT_TOKENS = 512
 NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 TEMPLATES = os.path.join(common.FORGE, "templates", "local_llm")
 
@@ -63,8 +66,61 @@ def settings(cfg=None):
         timeout = float(s.get("timeout_s", 20))
     except (TypeError, ValueError):
         timeout = 20.0
-    return {"enabled": bool(s.get("enabled", True)), "url": str(s.get("url") or DEFAULT_URL).rstrip("/"),
+    try:
+        url = local_url(str(s.get("url") or DEFAULT_URL))
+    except (ValueError, TypeError):
+        return {"enabled": False}
+    return {"enabled": bool(s.get("enabled", True)), "url": url,
             "model": str(s.get("model") or "lfm3"), "keep_alive": s.get("keep_alive", "30m"), "timeout_s": timeout}
+
+
+def local_url(value):
+    u = urllib.parse.urlsplit(value)
+    try:
+        local = ipaddress.ip_address(u.hostname or "").is_loopback
+    except ValueError:
+        local = False
+    if (not local or u.scheme not in ("http", "https") or u.username is not None or u.password is not None
+            or u.query or u.fragment or u.path not in ("", "/")):
+        raise ValueError("local_llm.url must be a literal loopback HTTP(S) origin")
+    if u.port is not None and not 1 <= u.port <= 65535:
+        raise ValueError("invalid local port")
+    return value.rstrip("/")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.URLError("local model redirects are refused")
+
+
+def _local_json(url, timeout, body=None):
+    # Validate the origin for every call, even when a caller passes settings directly.
+    u = urllib.parse.urlsplit(url)
+    local_url(urllib.parse.urlunsplit((u.scheme, u.netloc, "", "", "")))
+    if u.path not in ("/api/chat", "/api/tags") or u.query or u.fragment:
+        raise ValueError("unexpected local model endpoint")
+    if not 0 < timeout <= 120:
+        raise ValueError("local timeout must be in (0, 120]")
+    req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    deadline = time.monotonic() + timeout
+    with opener.open(req, timeout=timeout) as response:
+        chunks, size = [], 0
+        read = getattr(response, "read1", response.read)
+        while True:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("local model call deadline exceeded")
+            chunk = read(min(8192, RESPONSE_MAX + 1 - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > RESPONSE_MAX:
+                raise ValueError("local model response too large")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("local model call deadline exceeded")
+    return json.loads(b"".join(chunks))
 
 
 def _state_root():
@@ -140,14 +196,35 @@ def check_error_label(value, **ctx):
 def check_quota_reset(value, **ctx):
     if not isinstance(value, dict) or "reset" not in value:
         return "missing reset"
-    r = value["reset"]
-    return True if r is None or (isinstance(r, str) and HH_MM.match(r)) else "reset is not HH:MM"
+    r, zone = value["reset"], value.get("zone")
+    if set(value) - {"reset", "zone"}:
+        return "unexpected quota fields"
+    if not (r is None or (isinstance(r, str) and HH_MM.fullmatch(r))):
+        return "reset is not HH:MM"
+    if zone is not None:
+        if r is None or not isinstance(zone, str):
+            return "invalid reset zone"
+        try:
+            ZoneInfo(zone)
+        except (ValueError, KeyError):
+            return "unknown reset zone"
+    return True
 
 
-def check_status_line(value, task=None, stage=None, **ctx):
+def check_status_line(value, task=None, stage=None, fix_round=None, stale=None, state=None, **ctx):
     line = value.get("line") if isinstance(value, dict) else None
     if not isinstance(line, str) or not line.strip():
         return "no line"
+    if common.redact(line) != line or any(q in line for q in ('"', "'", "\n", "\r", "“", "”", "‘", "’")):
+        return "unsafe status text"
+    if fix_round is not None and f"fix round {fix_round}" not in line:
+        return "wrong fix round"
+    if stale is True and "STALE" not in line:
+        return "missing stale label"
+    if stale is False and "STALE" in line:
+        return "invented stale label"
+    if re.search(r"\bapproved\b|\bpermission to merge\b", line, re.I):
+        return "unsupported approval claim"
     if len(line) > 120:
         return "longer than 120 characters"
     if task and task not in line:
@@ -194,14 +271,12 @@ def _count(d, key):
 def _ask_local(s, prompt, schema, validate, stored):
     out = _Local()
     body = {"model": s["model"], "messages": _messages(stored, prompt), "stream": False, "think": False,
-            "keep_alive": s["keep_alive"], "options": {"temperature": 0, "num_ctx": 8192}}
+            "keep_alive": s["keep_alive"], "options": {"temperature": 0, "num_ctx": 8192, "num_predict": OUTPUT_TOKENS}}
     if schema:
         body["format"] = schema
     t0 = time.monotonic()
     try:
-        req = urllib.request.Request(s["url"] + "/api/chat", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=s["timeout_s"]) as r:
-            d = json.load(r)
+        d = _local_json(s["url"].rstrip("/") + "/api/chat", s["timeout_s"], body)
     except Exception:
         out.seconds = time.monotonic() - t0
         return out
@@ -384,8 +459,7 @@ def _record(name, stored, prompt, local, route):
 # the health probe, for bin/checks
 
 def _get_json(url, timeout):
-    with urllib.request.urlopen(url, timeout=timeout) as r:
-        return json.load(r)
+    return _local_json(url, timeout)
 
 
 def probe(s, limit_s=2.0, warm_timeout=30.0):
@@ -404,10 +478,8 @@ def probe(s, limit_s=2.0, warm_timeout=30.0):
             "keep_alive": s["keep_alive"], "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 1}}
 
     def call(timeout):
-        req = urllib.request.Request(s["url"] + "/api/chat", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         t0 = time.monotonic()
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            json.load(r)
+        _local_json(s["url"].rstrip("/") + "/api/chat", timeout, body)
         return time.monotonic() - t0
     try:
         warm = call(warm_timeout)

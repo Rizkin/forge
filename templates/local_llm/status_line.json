@@ -1,22 +1,36 @@
 {
   "version": 1,
   "chore": "status_line",
-  "system": "You write one status line for a running software Task. Use only the facts given. The line names the Task id and the stage, is at most 120 characters, and has no quotes. Answer with JSON only: {\"line\": \"<the line>\"}.",
+  "system": "Write one status line using only the supplied Task, stage, fix round, State and Stale facts. Always name the Task, stage, and exact phrase fix round N. Include STALE if and only if Stale is true. Do not assert approval or permission to merge. No quotes, newlines or secrets; at most 120 characters. Answer JSON only: {\"line\":\"...\"}.",
   "schema": {
     "type": "object",
-    "properties": {"line": {"type": "string"}},
-    "required": ["line"]
+    "properties": {
+      "line": {
+        "type": "string",
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "line"
+    ],
+    "additionalProperties": false
   },
   "examples": [
     {
-      "input": "Task: T-004\nStage: Review\nFix round: 1\nState: running",
+      "input": "Task: T-004\nStage: Review\nFix round: 1\nState: running\nStale: false\nHeartbeat age seconds: unknown",
       "output": "{\"line\": \"T-004 Review, fix round 1\"}",
-      "ctx": {"task": "T-004", "stage": "Review"}
+      "ctx": {
+        "task": "T-004",
+        "stage": "Review"
+      }
     },
     {
-      "input": "Task: C-12\nStage: Build\nFix round: 0\nState: running",
-      "output": "{\"line\": \"C-12 Build, first attempt\"}",
-      "ctx": {"task": "C-12", "stage": "Build"}
+      "input": "Task: C-12\nStage: Build\nFix round: 0\nState: running\nStale: false\nHeartbeat age seconds: unknown",
+      "output": "{\"line\": \"C-12 Build, fix round 0\"}",
+      "ctx": {
+        "task": "C-12",
+        "stage": "Build"
+      }
     }
   ]
 }
