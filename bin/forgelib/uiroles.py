@@ -196,4 +196,4 @@ def build(cfg, project, tasks, orch_doc, live_ids=()):
                                 "cells": {rn: [k for k in t["skills"] if k in table_keys.get(rn, ())] for rn in names if rn in t["roles"]},
                                 "verify": t["verify_skills"], "roles": t["roles"]})
     return {"project": project, "found": True, "roles": roles_out, "skills": sorted(skill_rows.values(), key=lambda r: r["key"]), "matrix": matrix,
-            "mismatches": mism, "verifier_skills": parsed["verifier"], "pending": parsed["pending"], "unknown_lines": parsed["unknown"]}
+            "mismatches": mism, "verifier_skills": parsed["verifier"], "pending": parsed["pending"], "unknown_lines": [(line, "unrecognized role line") for line, _ in parsed["unknown"]]}
