@@ -198,7 +198,7 @@ class Up(StackCase):
         other = subprocess.Popen(["sleep", "120"])
         self.addCleanup(other.kill)
         os.makedirs(os.path.join(self.state, "stack"))
-        put(os.path.join(self.state, "stack", "phoenix.pid"), json.dumps({"pid": other.pid, "match": os.path.join(self.fake, "phoenix")}), 0o600)
+        put(os.path.join(self.state, "stack", "phoenix.pid"), json.dumps({"pid": other.pid, "match": os.path.join(self.fake, "phoenix"), "start_ticks": stack._proc_start(other.pid)}), 0o600)
         self.assertRegex(self.stack("status").stdout, r"phoenix\s+stale pid file")
         self.assertEqual(self.stack("up").returncode, 0)
         self.assertIsNone(other.poll(), "up must not touch an unrelated process")
@@ -317,12 +317,12 @@ class Alive(unittest.TestCase):
         self.addCleanup(self.p.kill)
 
     def test_a_process_started_moments_ago_is_ours_even_if_its_command_line_does_not_match_yet(self):
-        rec = {"pid": self.p.pid, "match": "/not/in/the/command/line", "started": time.time()}
+        rec = {"pid": self.p.pid, "match": "/not/in/the/command/line", "started": time.time(), "start_ticks": stack._proc_start(self.p.pid)}
         stack._children.pop(self.p.pid, None)
         self.assertTrue(stack.alive(rec))
 
     def test_an_old_pid_file_whose_command_line_does_not_match_is_stale(self):
-        rec = {"pid": self.p.pid, "match": "/not/in/the/command/line", "started": time.time() - 60}
+        rec = {"pid": self.p.pid, "match": "/not/in/the/command/line", "started": time.time() - 60, "start_ticks": stack._proc_start(self.p.pid)}
         stack._children.pop(self.p.pid, None)
         self.assertFalse(stack.alive(rec))
 

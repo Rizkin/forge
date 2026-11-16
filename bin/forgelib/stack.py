@@ -115,7 +115,9 @@ def _logfile(name):
 
 def _read_pid(name):
     rec = common.read_json(_pidfile(name), None)
-    return rec if isinstance(rec, dict) and isinstance(rec.get("pid"), int) else None
+    return rec if (isinstance(rec, dict) and type(rec.get("pid")) is int and rec["pid"] > 1
+                   and isinstance(rec.get("match"), str) and rec["match"]
+                   and type(rec.get("start_ticks")) is int and rec["start_ticks"] > 0) else None
 
 
 def _proc_state(pid):
@@ -135,9 +137,17 @@ def _cmdline(pid):
         return ""
 
 
+def _proc_start(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def alive(rec):
     """Is the process in a pid-file record still the one we started? (a reused pid fails the command-line match)"""
-    if not rec:
+    if not rec or type(rec.get("pid")) is not int or rec["pid"] <= 1:
         return False
     child = _children.get(rec["pid"])
     if child is not None:  # we spawned it in this process: the exit status is the truth, no command-line guessing
@@ -146,8 +156,11 @@ def alive(rec):
     if st is None or st == "Z":
         return False
     # Just after an exec the kernel can briefly show the parent's command line, so a process started moments ago is accepted as ours.
-    fresh = time.time() - float(rec.get("started") or 0) < FRESH_S
-    return fresh or rec.get("match", "") in _cmdline(rec["pid"])
+    match = rec.get("match")
+    if not (isinstance(match, str) and match and type(rec.get("start_ticks")) is int and rec["start_ticks"] == _proc_start(rec["pid"])):
+        return False  # a reused pid has other start ticks (G-07 S03)
+    age = time.time() - float(rec.get("started") or 0)
+    return 0 <= age < FRESH_S or match in _cmdline(rec["pid"])
 
 
 def group_members(pgid):
@@ -212,7 +225,11 @@ def _start(svc):
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=svc["env"], start_new_session=True, close_fds=True)
     log.close()
     _children[proc.pid] = proc
-    rec = {"pid": proc.pid, "match": argv[0] if svc["name"] != "ui" else argv[1], "started": round(time.time(), 3), "port": svc["port"]}
+    ticks = _proc_start(proc.pid)
+    if ticks is None:
+        proc.terminate()
+        raise RuntimeError("cannot establish service process identity")
+    rec = {"start_ticks": ticks, "pid": proc.pid, "match": argv[0] if svc["name"] != "ui" else argv[1], "started": round(time.time(), 3), "port": svc["port"]}
     common.write_atomic(_pidfile(svc["name"]), json.dumps(rec))
     return rec
 
@@ -293,9 +310,9 @@ def _stop(name, grace=10.0):
                 time.sleep(0.1)
             if not group_members(pid):
                 break
-    if os.path.exists(_pidfile(name)):
-        os.unlink(_pidfile(name))
     left = len(group_members(pid)) if rec else 0
+    if not left and os.path.exists(_pidfile(name)):
+        os.unlink(_pidfile(name))
     return {"name": name, "stopped": left == 0, "left": left, "detail": "stopped" if left == 0 else f"{left} process(es) still alive"}
 
 
