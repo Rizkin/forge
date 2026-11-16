@@ -2,6 +2,7 @@
 Rows 1 to 17 of the plan's section 6 as corrected by the slice 2 facts (A2), M1 to M14, D1, D4, D9 to D12, D14 to D16 each have a test."""
 import atexit, shutil, signal
 import fcntl, json, os, subprocess, sys, tempfile, time, unittest, zoneinfo
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
@@ -1248,6 +1249,41 @@ class Checks(Case):
         self.lanes(checks_runner=boom)
         self.tick()
         self.assertEqual(self.launcher.tasks(), [])
+
+
+# ---- slice 3b: the improvement loop's pass is started from the tick, detached, about once a minute
+
+class ImprovementLoopHook(Case):
+    def test_the_tick_starts_the_loop_pass_at_most_once_a_minute(self):
+        calls = []
+        self.lanes(llm_loop=lambda bindir: calls.append(bindir))
+        self.tick(4)                      # ticks at 0, 31, 62 and 93 seconds
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], self.L.bin)
+
+    def test_without_a_hook_nothing_is_started(self):
+        self.lanes()
+        self.tick(3)                      # no exception, nothing spawned
+
+    def test_a_hook_that_raises_never_stops_the_tick(self):
+        def boom(bindir):
+            raise OSError("no llm-loop")
+        self.add("T-1")
+        self.lanes(llm_loop=boom)
+        self.tick()
+        self.assertEqual(self.launcher.tasks(), ["T-1"])
+
+    def test_the_real_spawner_runs_bin_llm_loop_tick_detached(self):
+        seen = {}
+
+        class P:
+            def __init__(self, argv, **kw):
+                seen.update(argv=argv, kw=kw)
+        with mock.patch.object(lanes.subprocess, "Popen", P):
+            lanes.spawn_llm_loop("/forge/bin")
+        self.assertEqual(seen["argv"], ["/forge/bin/llm-loop", "tick"])
+        self.assertIs(seen["kw"]["start_new_session"], True)
+        self.assertEqual(seen["kw"]["stdin"], subprocess.DEVNULL)
 
 
 # ---- D16: the state survives a restart

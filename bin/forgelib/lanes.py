@@ -18,6 +18,7 @@ from . import common, events, lanechores, ledger, orchestration, reap, runner, t
 
 MAX_LANE_RELAUNCHES = 2
 TICK_S, INBOX_S, STATUS_S = 30.0, 5.0, 300.0
+LLM_LOOP_S = 60.0   # the improvement loop's own pass is started at most this often
 CHECKS_EVERY_S, GATE_CACHE_S, GATE_TIMEOUT_S = 6 * 3600.0, 60.0, 20
 USAGE_BACKOFF_S = 900.0
 ESCALATION_BACKOFF = (900.0, 3600.0)
@@ -244,9 +245,15 @@ def send(project, cmd, task=None, args=None, by="chat", confirmed=False):
     return cid
 
 
+def spawn_llm_loop(bindir):
+    """Start `bin/llm-loop tick` detached. It reads the decision counter and starts what is due; it decides nothing here."""
+    subprocess.Popen([os.path.join(bindir, "llm-loop"), "tick"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 class Lanes:
     def __init__(self, project, cfg, *, lane_cfg=None, clock=None, launcher=None, opus=None, gate_runner=run_argv, checks_runner=None,
-                 workspace=None, success_since=ledger_success_since, forge_bin=None, nvm_bin=None):
+                 workspace=None, success_since=ledger_success_since, forge_bin=None, nvm_bin=None, llm_loop=None):
         self.project, self.cfg = project, cfg
         self.lc = lane_cfg if lane_cfg is not None else (cfg.get("lanes", {}).get(project) or {})
         self.clock, self.launcher, self.opus = clock or RealClock(), launcher or Launcher(), opus or Opus()
@@ -264,6 +271,7 @@ class Lanes:
         self.lane_states = {}  # lane number -> (status, task, reason): what was last emitted
         self.status_lines = {}  # task id -> ([stage, fix round], line)
         self.last_status, self.draining, self.doc = 0.0, False, None
+        self.llm_loop, self.last_llm_loop = llm_loop, -LLM_LOOP_S
         s = common.read_json(os.path.join(self.dir, "state.json"), {})
         self.s = {"paused_until": 0.0, "usage_limit_hit": False, "limited": [], "pending_escalations": {}, "escalation_failures": {}, "stalled": [],
                   "recovered": [], "paused_tasks": [], "awaiting": [], "refusals": {}, "last_checks": 0.0, "checks_failed": "", "adopt": {}, "relaunch": [],
@@ -349,7 +357,18 @@ class Lanes:
         self.emit_lane_states(self.tasks())
         if self.write_status(self.tasks(), force=now - self.last_status >= STATUS_S or self.last_status == 0.0):
             self.last_status = now
+        self.start_llm_loop(now)
         self.save()
+
+    def start_llm_loop(self, now):
+        """About once a minute, hand the improvement loop its turn. Never waits for it and never lets it stop a tick."""
+        if self.llm_loop is None or now - self.last_llm_loop < LLM_LOOP_S:
+            return
+        self.last_llm_loop = now
+        try:
+            self.llm_loop(self.bin)
+        except Exception as ex:
+            common.log_error("lanes.llm_loop", ex)
 
     # ---- inbox (commands from the UI and chat)
 

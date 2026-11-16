@@ -64,7 +64,7 @@ def main():
     fd = hold_lock(a.project)
     if fd is None:
         sys.exit("FAIL: a scheduler is already running for this project")
-    L = lanes.Lanes(a.project, cfg)
+    L = lanes.Lanes(a.project, cfg, llm_loop=lanes.spawn_llm_loop)
     if a.cmd == "check-gates":
         L.check_gates(L.tasks())
         L.save()

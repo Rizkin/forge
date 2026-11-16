@@ -285,7 +285,7 @@ class DecisionLog(Base):
     def test_a_local_answer_writes_one_row_with_every_field(self):
         self.chore(schema=SCHEMA, validate=is_label)
         (row,) = self.rows()
-        self.assertEqual(set(row), {"ts", "chore", "prompt_version", "input", "output", "check", "route_used", "seconds", "truth"})
+        self.assertEqual(set(row), {"ts", "chore", "prompt_version", "input", "output", "check", "route_used", "seconds", "truth", "seq"})
         self.assertEqual((row["chore"], row["route_used"], row["truth"]), ("error_label", "local", None))
         self.assertEqual(row["check"]["result"], "pass")
         self.assertIn("PROMPTMARKER", row["input"])

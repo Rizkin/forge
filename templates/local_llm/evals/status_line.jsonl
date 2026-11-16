@@ -1,0 +1,12 @@
+{"input": "Task: T-004\nStage: Review\nFix round: 1\nState: running", "expect": {"task": "T-004", "stage": "Review"}, "match": "rule"}
+{"input": "Task: C-12\nStage: Build\nFix round: 0\nState: running", "expect": {"task": "C-12", "stage": "Build"}, "match": "rule"}
+{"input": "Task: P-01\nStage: Verify\nFix round: 2\nState: running", "expect": {"task": "P-01", "stage": "Verify"}, "match": "rule"}
+{"input": "Task: T-017\nStage: Check\nFix round: 0\nState: running", "expect": {"task": "T-017", "stage": "Check"}, "match": "rule"}
+{"input": "Task: E2-03\nStage: Fix\nFix round: 3\nState: running", "expect": {"task": "E2-03", "stage": "Fix"}, "match": "rule"}
+{"input": "Task: S-9\nStage: CI\nFix round: 0\nState: running", "expect": {"task": "S-9", "stage": "CI"}, "match": "rule"}
+{"input": "Task: T-210\nStage: Merge\nFix round: 1\nState: running", "expect": {"task": "T-210", "stage": "Merge"}, "match": "rule"}
+{"input": "Task: B-5\nStage: Doc\nFix round: 0\nState: running", "expect": {"task": "B-5", "stage": "Doc"}, "match": "rule"}
+{"input": "Task: T-31\nStage: Brief\nFix round: 0\nState: running", "expect": {"task": "T-31", "stage": "Brief"}, "match": "rule"}
+{"input": "Task: ING-08\nStage: Review\nFix round: 2\nState: running", "expect": {"task": "ING-08", "stage": "Review"}, "match": "rule"}
+{"input": "Task: T-77\nStage: Build\nFix round: 4\nState: running", "expect": {"task": "T-77", "stage": "Build"}, "match": "rule"}
+{"input": "Task: K-3\nStage: Verify\nFix round: 0\nState: running", "expect": {"task": "K-3", "stage": "Verify"}, "match": "rule"}

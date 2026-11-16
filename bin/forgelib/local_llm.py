@@ -281,22 +281,93 @@ def _rotate(path):
     os.replace(tmp, path)
 
 
-def _append_decision(row):
+def counter_path():
+    return os.path.join(_state_root(), "local_llm", "counter.json")
+
+
+def counter():
+    """How many decisions have ever been logged. Unlike the row count it survives rotation, so the review triggers can use it."""
+    try:
+        with open(counter_path()) as f:
+            n = json.load(f)["n"]
+        return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
+def _locked():
+    """Hold the decision-log lock; the caller closes the returned fd. Refuses a state folder inside a git worktree."""
     base = _state_root()
     if common.in_git_worktree(base):
         raise PermissionError("decision log refuses to write inside a git worktree")
     d = os.path.join(base, "local_llm")
     os.makedirs(d, mode=0o700, exist_ok=True)
     os.chmod(d, 0o700)
-    path = decisions_path()
     lock = os.open(os.path.join(d, ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def _write_private(path, text):
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _next_seq(path):
+    n = counter()
+    if n == 0 and os.path.exists(path):  # a log from before the counter existed: continue from what is there
+        try:
+            with open(path) as f:
+                n = sum(1 for _ in f)
+        except OSError:
+            n = 0
+    return n + 1
+
+
+def _append_decision(row):
+    lock = _locked()
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = decisions_path()
+        row["seq"] = _next_seq(path)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a") as f:
             f.write(json.dumps(row, separators=(",", ":")) + "\n")
         os.chmod(path, 0o600)
+        _write_private(counter_path(), json.dumps({"n": row["seq"]}))
         _rotate(path)
+    finally:
+        os.close(lock)
+
+
+def read_decisions():
+    """Every row still in the log, oldest first. Unreadable lines are skipped."""
+    rows = []
+    try:
+        with open(decisions_path()) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    rows.append(r)
+    except OSError:
+        pass
+    return rows
+
+
+def update_decisions(fn):
+    """Let fn(rows) change the logged rows in place (the review jobs fill `truth` this way); rewritten under the writers' lock."""
+    lock = _locked()
+    try:
+        rows = read_decisions()
+        changed = fn(rows)
+        if changed:
+            _write_private(decisions_path(), "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+        return changed
     finally:
         os.close(lock)
 

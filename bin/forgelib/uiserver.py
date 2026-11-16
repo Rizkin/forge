@@ -10,7 +10,7 @@ import hmac, json, os, secrets, signal, socket, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: F401
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import common, events, uidata, uiedit, uiwrite
+from . import common, events, uidata, uiedit, uillm, uiwrite
 
 UI_DIR = os.path.join(common.FORGE, "ui")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".wav": "audio/wav",
@@ -52,6 +52,8 @@ def api(ctx, path, q):
             if not one("project") or not one("node"):
                 return 400, {"error": "project= and node= are required"}
             return 200, uidata.prompt(ctx, one("project"), one("node"))
+        if name == "llm":
+            return 200, uillm.status(ctx)
         if name in ("gates", "command"):
             if not one("project"):
                 return 400, {"error": "project= is required"}
@@ -82,7 +84,8 @@ def api(ctx, path, q):
 MAX_BODY = 65536
 POSTS = {"/api/command": ("command", uiwrite.command), "/api/task/fields": ("task.fields", uiwrite.fields),
          "/api/orchestration": ("orchestration", uiedit.orchestration), "/api/orchestration/decide": ("orchestration.decide", uiedit.orch_decide),
-         "/api/roles": ("roles", uiedit.roles), "/api/roles/decide": ("roles.decide", uiedit.roles_decide), "/api/prompt": ("prompt", uiedit.prompt)}
+         "/api/roles": ("roles", uiedit.roles), "/api/roles/decide": ("roles.decide", uiedit.roles_decide), "/api/prompt": ("prompt", uiedit.prompt),
+         "/api/llm/rollback": ("llm.rollback", uillm.rollback), "/api/llm/deep": ("llm.deep", uillm.deep)}
 
 
 def make_handler(ctx, ui_dir, port, token):

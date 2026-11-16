@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""llm-loop: the improvement loop for Forge's local chores (design 4.9, requirement E10). Standard library only.
+
+  llm-loop tick                              one pass: fill truth, auto-rollback, advance shadow runs, start the reviews that are due
+  llm-loop review --fast [--if-due]          Haiku 5.5 reviews the last 25 decisions (patches and examples; promoted only if the test set allows)
+  llm-loop review --deep [--if-due]          Opus 5.5 overhauls the prompts (shadow run on the next 50 decisions before it goes live)
+  llm-loop status [--json]                   counters, versions, pass rates, reviews, shadow runs, proposals
+  llm-loop rollback CHORE [--to vN]          move one chore back to its previous version, or to a named one
+  llm-loop eval CHORE [--version vN]         score a version on the chore's test set (needs the local model)
+
+Nobody is asked anything. Versions, logs and proposals are written under $FORGE_STATE_DIR only; no Forge file is ever changed.
+`bin/lanes` starts `tick` detached about once a minute.
+"""
+import argparse, json, os, re, sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ""))
+from forgelib import common, local_llm, local_llm_evals as ev, local_llm_loop as loop, local_llm_versions as ver  # noqa: E402
+
+
+def out(obj):
+    print(json.dumps(obj, indent=1, default=str))
+
+
+def render(s):
+    r = s["route"] or {}
+    lines = [f"local model: {r.get('state', '?')} ({r.get('detail', '')})",
+             f"decisions {s['decisions']}  since last fast review {s['since_fast']}  next fast at {s['next_fast_at']}  next deep at {s['next_deep_at']}"]
+    for k, p in s["pending"].items():
+        lines.append(f"PENDING {k}: {p.get('reason')} (try {p.get('tries')})")
+    for name, c in s["chores"].items():
+        rate = "-" if c["recent_pass_rate"] is None else f"{c['recent_pass_rate']:.0%}"
+        lines.append(f"{name}: v{c['active']} active, {c['decisions']} decisions, recent check-pass {rate}, {c['cases']} test cases")
+    for k, sh in s["shadows"].items():
+        lines.append(f"SHADOW {k}: v{sh['candidate']} vs v{sh['base']}, {sh['seen']}/{sh['target']} decisions")
+    for r in s["reviews"][:5]:
+        lines.append(f"{r.get('ts')} {r.get('kind')} {r.get('status')} " + " ".join(f"{c}:{v.get('outcome')}" for c, v in (r.get("chores") or {}).items()))
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="llm-loop", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("tick")
+    r = sub.add_parser("review")
+    g = r.add_mutually_exclusive_group(required=True)
+    g.add_argument("--fast", action="store_true")
+    g.add_argument("--deep", action="store_true")
+    r.add_argument("--if-due", action="store_true")
+    s = sub.add_parser("status")
+    s.add_argument("--json", action="store_true")
+    b = sub.add_parser("rollback")
+    b.add_argument("chore")
+    b.add_argument("--to", metavar="vN")
+    e = sub.add_parser("eval")
+    e.add_argument("chore")
+    e.add_argument("--version", metavar="vN")
+    a = ap.parse_args(argv)
+    lp = loop.Loop(cfg=common.load_cfg())
+    try:
+        if a.cmd == "tick":
+            out(lp.tick())
+        elif a.cmd == "review":
+            kind = "fast" if a.fast else "deep"
+            if a.if_due and not (lp.pending(kind) or lp.due(kind)):
+                out({"skipped": "not due"})
+                return 0
+            with lp.lock() as got:
+                if not got:
+                    out({"skipped": "another loop pass is running"})
+                    return 0
+                out(lp.review_fast("manual") if a.fast else lp.review_deep("manual"))
+        elif a.cmd == "status":
+            st = lp.status()
+            out(st) if a.json else print(render(st))
+        elif a.cmd == "rollback":
+            to = None
+            if a.to:
+                m = re.fullmatch(r"v?(\d+)", a.to)
+                if not m:
+                    sys.exit("FAIL: --to takes a version such as v2")
+                to = int(m.group(1))
+            frm, target = lp.rollback(a.chore, to, by="cli")
+            out({"chore": a.chore, "from": frm, "to": target})
+        elif a.cmd == "eval":
+            if a.chore not in loop.CHORES:
+                sys.exit(f"FAIL: unknown chore {a.chore!r}")
+            n = ver.active(a.chore)["version"]
+            if a.version:
+                m = re.fullmatch(r"v?(\d+)", a.version)
+                if not m:
+                    sys.exit("FAIL: --version takes a version such as v2")
+                n = int(m.group(1))
+            rec = ver.read_or_seed(a.chore, n)
+            if rec is None:
+                sys.exit(f"FAIL: no version v{n} of {a.chore}")
+            res = ev.score(a.chore, lambda t: lp.ask(rec, t))
+            out({"chore": a.chore, "version": n, "passed": res["passed"], "total": res["total"],
+                 "failed": [i for i, ok in res["results"].items() if not ok]})
+    except ev.Unreached:
+        sys.exit("FAIL: the local model did not answer")
+    except (ValueError, PermissionError) as ex:
+        sys.exit(f"FAIL: {ex}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

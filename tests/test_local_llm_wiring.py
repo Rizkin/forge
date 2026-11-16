@@ -257,7 +257,12 @@ class LocalLlmCheck(Base):
 class E9Guard(unittest.TestCase):
     """No gate, review, verify, escalation or G3 code path may call the local model: only these files mention the module."""
     ALLOWED = {"bin/forgelib/local_llm.py", "bin/forgelib/render.py", "bin/build", "bin/forgelib/checks.py", "bin/forgelib/lanechores.py",
-               "tests/test_local_llm.py", "tests/test_local_llm_wiring.py", "tests/test_lane_chores.py"}
+               "tests/test_local_llm.py", "tests/test_local_llm_wiring.py", "tests/test_lane_chores.py",
+               # slice 3b: the improvement loop (it reads the decision log and the prompt store; it is never on a decision path)
+               "bin/llm-loop", "bin/forgelib/local_llm_evals.py", "bin/forgelib/local_llm_loop.py", "bin/forgelib/local_llm_versions.py",
+               "bin/forgelib/uillm.py", "tests/test_llm_evals.py", "tests/test_llm_loop.py", "tests/test_llm_api.py"}
+    LOOP_FILES = ("bin/llm-loop", "bin/forgelib/local_llm_evals.py", "bin/forgelib/local_llm_loop.py", "bin/forgelib/local_llm_versions.py",
+                  "bin/forgelib/uillm.py")
     CODE = (".py", ".sh", ".ts", ".js", "")
     FORBIDDEN_NAME = ("review", "verify", "gate", "runner", "ralph")
 
@@ -291,6 +296,27 @@ class E9Guard(unittest.TestCase):
         src = open(os.path.join(BIN, "forgelib", "local_llm.py")).read()
         self.assertIn("from . import common, events, ledger", src)
         self.assertNotRegex(src, r"(?m)^\s*(from|import)\s+.*\b(gates|runner|review|ralph|findings|reap|watch)\b")
+
+    def test_the_loop_files_import_nothing_that_decides_anything(self):
+        for rel in self.LOOP_FILES:
+            with open(os.path.join(ROOT, rel)) as f:
+                src = f.read()
+            self.assertNotRegex(src, r"(?m)^\s*(from|import)\s+.*\b(gates|runner|runner_nodes|review|ralph|findings|reap|watch|irreversible|lanes)\b", rel)
+
+    def test_only_the_loop_the_panel_and_their_tests_import_the_loop_modules(self):
+        hits = set()
+        for rel in self.files():
+            with open(os.path.join(ROOT, rel), errors="ignore") as f:
+                if re.search(r"local_llm_(loop|evals|versions)", f.read()):
+                    hits.add(rel)
+        self.assertEqual(hits - set(self.LOOP_FILES) - {"tests/test_llm_evals.py", "tests/test_llm_loop.py", "tests/test_llm_api.py",
+                                                       "tests/test_local_llm_wiring.py"}, set())
+
+    def test_the_lane_scheduler_only_names_the_loop_command_never_the_module(self):
+        with open(os.path.join(ROOT, "bin", "forgelib", "lanes.py")) as f:
+            src = f.read()
+        self.assertIn("llm-loop", src)
+        self.assertNotIn("local_llm", src)
 
     def test_the_guard_sees_the_wiring_it_is_meant_to_police(self):
         found = set()
