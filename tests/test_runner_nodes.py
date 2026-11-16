@@ -587,23 +587,23 @@ class Baseline(Case):
     def test_a_failure_nobody_accepted_is_the_tasks_even_when_the_base_fails_it_too(self):
         # a test that fails on main because the Task's module does not exist yet is a legitimate red, not a baseline failure
         self.run_(check=self.BASE_AND_HEAD_RED, max_fix=1)
-        self.assertEqual(self.st.stage, "Stopped")
-        self.assertIn("tests still failing", self.st.stop_reason)
+        self.assertEqual(self.st.stage, "AwaitingGate")  # G-07 F01: an exhausted fix cap waits for the user
+        self.assertIn("tests still failing", self.st.gate["summary"])
         self.assertFalse(self.st.baseline_failed)
         self.assertEqual(self.st.fix_round, 1)
 
     def test_a_new_failure_on_top_of_the_baseline_is_the_tasks(self):
         self.accept("tests/t.py::test_old")
         self.run_(check=self.HEAD_ADDS_ONE, max_fix=1)
-        self.assertEqual(self.st.stage, "Stopped")
-        self.assertIn("tests still failing", self.st.stop_reason)
+        self.assertEqual(self.st.stage, "AwaitingGate")  # G-07 F01
+        self.assertIn("tests still failing", self.st.gate["summary"])
         self.assertFalse(self.st.baseline_failed)
 
     def test_an_accepted_failure_in_a_file_the_task_touched_is_the_tasks(self):
         self.accept("tests/t.py::test_old")
         put(self.d, "build.extra", json.dumps({"tests/t.py": "# the Task edited this test file\n"}))
         self.run_(check=self.BASE_AND_HEAD_RED, max_fix=1)
-        self.assertEqual(self.st.stage, "Stopped")
+        self.assertEqual(self.st.stage, "AwaitingGate")  # G-07 F01
         self.assertFalse(self.st.baseline_failed)
 
     def test_the_base_is_only_run_when_the_project_accepted_something(self):

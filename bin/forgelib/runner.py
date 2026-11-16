@@ -100,6 +100,7 @@ class State:
     repo: str = ""  # owner/name, from the PR url
     pr_number: int = 0
     pr_url: str = ""
+    g3_sha: str | None = None
     verified_sha: str | None = None  # the head the verifier passed; Merge refuses any other
     ci_tries: int = 0
     baseline_failed: bool = False  # the check's failures are all ones the base commit has too (D6)
@@ -532,7 +533,7 @@ class Runner(NodesMixin):
             st.check_ok = True
             return "baseline", "NEXT"
         if self.fix_used() >= st.max_fix:
-            return self.stop(f"tests still failing after {st.max_fix} fix rounds")
+            return self.hard_stop(f"tests still failing after {st.max_fix} fix rounds", on_approve=self.to("Verify") or self.cur["id"])
         tail = "\n".join(common.redact(line) for line in r.out.splitlines()[-80:])
         self.write_fix_prompt(["The tests fail. Output tail:", tail])
         return "fail", "Fix"
@@ -582,7 +583,7 @@ class Runner(NodesMixin):
     def node_Fix(self):
         st = self.st
         st.head_before_fix = self.git("rev-parse", "HEAD")
-        outcome, nxt = self.run_builder(st.pending_fix, "fix")
+        outcome, nxt = self.build_with_retry(st.pending_fix, "fix")
         if st.orch and nxt == "Check" and self.git("rev-parse", "HEAD") == st.head_before_fix and not self.dirty():
             return self.stop("empty fix: the fix round changed nothing")
         if nxt == "Check":

@@ -522,7 +522,7 @@ class Starters(unittest.TestCase):
         for kind, fields in orch.STARTER.items():
             doc = copy.deepcopy(base)
             ids = [n["id"] for n in doc["nodes"]]
-            at = ids.index("build") if kind in ("Doc", "Brief") else ids.index("pr")  # a builder reads the doc and brief, nothing merges unverified
+            at = ids.index("build") if kind in ("Doc", "Brief") else ids.index("merge" if kind == "Merge" else "pr")  # a builder reads the doc and brief, nothing merges unverified or before G3 (G-07 F03)
             doc["nodes"].insert(at, dict({"id": "extra", "kind": kind}, **fields))
             self.assertEqual(orch.validate(doc), [], kind)
 

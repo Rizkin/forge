@@ -99,8 +99,8 @@ class NodesMixin:
 
     # D7: Build
 
-    def build_with_retry(self, prompt_file, phase):
-        outcome, nxt = self.run_builder(prompt_file, phase)
+    def build_with_retry(self, prompt_file, phase, tier=None):
+        outcome, nxt = self.run_builder(prompt_file, phase, tier=tier)
         st = self.st
         if not st.orch or st.build_outcome != "incomplete":
             return outcome, nxt
@@ -108,7 +108,7 @@ class NodesMixin:
         if not st.retried_incomplete:
             st.retried_incomplete = True
             self.save()
-            outcome, nxt = self.run_builder(prompt_file, phase, max_turns=retry)
+            outcome, nxt = self.run_builder(prompt_file, phase, max_turns=retry, tier=tier)
             if st.build_outcome != "incomplete":
                 return outcome, nxt
         return self.hard_stop("Task too large for one builder run; needs a split", reset={"retried_incomplete": False})
@@ -175,7 +175,7 @@ class NodesMixin:
             return self.not_empty("pass", "Check", "Ralph")
         if r.code == 75:  # quota, auth or hung on the Tier 4 route: take over at the orchestration's takeover tier
             tier = int(n.get("takeover_tier", 2))
-            return self.not_empty(*self.run_builder(st.brief, "build", tier=tier))
+            return self.not_empty(*self.build_with_retry(st.brief, "build", tier=tier))
         return self.stop(f"bin/ralph failed (exit {r.code}); see logs")
 
     def copy_learnings(self):
@@ -262,7 +262,7 @@ class NodesMixin:
     def verify_with_tools(self):
         st, n = self.st, self.cur or {}
         if st.verify_model == "none":
-            return self.ready("skipped")
+            return self.hard_stop("verification is required for an orchestration run", on_approve=self.cur["id"])
         r = self.run_check()
         if self.check_broken(r):
             return self.stop(f"the check command cannot run (exit {r.code}); the verifier did not run")
@@ -369,25 +369,32 @@ class NodesMixin:
         gate, when = n["gate"], n.get("when") or "always"
         on_approve = self.nxt(n["id"])
         if when != "irreversible_in_diff":
-            return self.gate_wait(gate, f"{gate} needs your approval", on_approve)
+            return self.gate_wait(gate, f"{gate} needs your approval", on_approve,
+                                  reset={"g3_sha": self.git("rev-parse", "HEAD")} if gate == "G3" else None)
         try:
             diff, _ = common.get_diff(st.base, cwd=st.worktree)
         except Exception:
             return self.gate_wait(gate, "could not read the diff to scan it", on_approve)
         hosts = ((self.cfg or {}).get("projects", {}).get(st.project, {}) or {}).get("production_hosts", [])
         decision, reason = irreversible.check(diff, ask=self.ask_irreversible, prod_hosts=hosts)
+        head = self.git("rev-parse", "HEAD")
         if decision == "pass":
+            if gate == "G3":
+                st.g3_sha = head
             return "pass", "NEXT"
-        return self.gate_wait(gate, reason, on_approve)
+        return self.gate_wait(gate, reason, on_approve, reset={"g3_sha": head} if gate == "G3" else None)
 
     # Merge
 
     def node_Merge(self):
         st, n = self.st, self.cur
         head = self.git("rev-parse", "HEAD")
-        if st.verified_sha and head != st.verified_sha:
+        if not st.verified_sha or st.verify_verdict not in ("PASS", "PASS+NOTES") or head != st.verified_sha:
             return self.hard_stop("the head moved since the verifier passed it; verify again before merging", reset={"fix_round": 0},
                                   on_approve=self.to("Verify") or n["id"])
+        if st.g3_sha != head and any(x.get("kind") == "Gate" and x.get("gate") == "G3" for x in self.nodes):
+            target = next((x["id"] for x in self.nodes if x.get("kind") == "Gate" and x.get("gate") == "G3"), n["id"])
+            return self.hard_stop("G3 has not cleared this head", on_approve=target)
         g = self.cli("ci-gate", [*self.tools.ci_gate, st.repo, head], timeout=900)
         if g.code != 0:
             return self.hard_stop("CI is not green for the head right before the merge", reset={"ci_tries": 0}, on_approve=self.to("CI") or n["id"])
