@@ -7,7 +7,7 @@ Only added lines are scanned, and not docs (.md, .rst, .txt, docs/). A clear hit
 judge (a generated migration, a --force-with-lease push) goes to `ask(hunks)`: one Opus call with just the matching hunks, redacted.
 Its answer must contain `irreversible: false` to pass; `true`, anything else, no answer or no `ask` waits for the user. Never a local model (E9).
 """
-import re
+import ast, re, shlex
 from . import common
 
 DOCS = re.compile(r"(^|/)docs?/|\.(md|rst|txt)$", re.I)
@@ -50,31 +50,65 @@ OPS = re.compile(r"\b(?:migrations|op)\.(\w+)\(")
 
 
 def _additive_only(text):
-    """A migration whose every operation (migrations.X(...) or op.X(...)) is one that only adds."""
-    ops = OPS.findall(text)
-    return bool(ops) and all(o in ADDITIVE for o in ops)
+    """Only a closed set of migration calls may bypass the unclear path."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    return bool(calls) and all(isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                              and n.func.value.id in ("op", "migrations") and n.func.attr in ADDITIVE for n in calls)
 
 
 def _delete_without_where(added):
-    for i, line in enumerate(added):
-        if DELETE.search(line) and not WHERE.search(" ".join(added[i:i + 4])):
+    # The semicolon is a statement boundary; WHERE in a later statement never counts.
+    for statement in "\n".join(added).split(";"):
+        if DELETE.search(statement) and not WHERE.search(statement):
             return True
     return False
+
+
+def _shell_kinds(text):
+    kinds = set()
+    for line in text.splitlines():
+        try:
+            tokens = shlex.split(line, comments=True)
+        except ValueError:
+            continue  # regex and migration-unclear checks still run
+        for i, token in enumerate(tokens):
+            if token == "rm":
+                opts = tokens[i + 1:]
+                recursive = "--recursive" in opts or any(x.startswith("-") and not x.startswith("--") and "r" in x[1:] for x in opts)
+                force = "--force" in opts or any(x.startswith("-") and not x.startswith("--") and "f" in x[1:] for x in opts)
+                if recursive and force:
+                    kinds.add("rm_rf")
+            if token == "git" and "push" in tokens[i + 1:]:
+                opts = tokens[tokens.index("push", i + 1) + 1:]
+                if "--force" in opts or "-f" in opts:
+                    kinds.add("force_push")
+    return sorted(kinds)
 
 
 def classify(diff, prod_hosts=()):
     hits, unclear, hunks = [], [], []
     for path, added, hunk in _files(diff or ""):
-        if DOCS.search(path) or not added:
+        if DOCS.search(path):
             continue
         text = "\n".join(added)
         kinds = [k for k, rx in CLEAR if rx.search(text)]
+        kinds += _shell_kinds(text)
         if _delete_without_where(added):
             kinds.append("delete_no_where")
         if any(h and h in text for h in prod_hosts):
             kinds.append("production_host")
         if kinds:
             hits += [{"kind": k, "file": path} for k in kinds]
+            continue
+        retained = [l[1:] for l in hunk.splitlines() if l.startswith((" ", "+")) and not l.startswith("+++")]
+        removed_where = any(l.startswith("-") and not l.startswith("---") and WHERE.search(l) for l in hunk.splitlines())
+        if DELETE.search("\n".join(retained)) and (removed_where or _delete_without_where(retained)):
+            unclear.append({"kind": "changed_delete", "file": path})
+            hunks.append(hunk)
             continue
         if MIGRATION.search(path) and _additive_only(text):
             continue
