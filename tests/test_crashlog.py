@@ -31,7 +31,9 @@ class Crash(unittest.TestCase):
     def test_an_unhandled_exception_is_logged_with_frames_not_source_and_with_disk_and_memory(self):
         code, _, err = run(f"def boom():\n    raise ValueError('bad thing {SECRET} and more')\nboom()\n", self.rd, self.state)
         self.assertEqual(code, 1)
-        self.assertIn("ValueError", err)  # the normal traceback still reaches stderr
+        self.assertNotIn("ValueError", err)  # G-07 F15: stderr is content-free; the detail stays in the redacted crash log
+        self.assertNotIn(SECRET, err)
+        self.assertIn("crashes.log", err)
         both = self.logs()
         self.assertEqual(len(both), 2)
         text = both[0]

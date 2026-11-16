@@ -68,7 +68,7 @@ def install(rundir, task):
 
     def on_exception(typ, exc, tb):
         record(rundir, task, "unhandled exception", exc)
-        hook(typ, exc, tb)
+        print("Forge runner stopped after an unhandled exception; see crashes.log.", file=sys.stderr)
 
     def on_signal(num, _frame):
         record(rundir, task, f"stopped by signal {signal.Signals(num).name}")
