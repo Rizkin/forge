@@ -657,7 +657,7 @@ def select(ctx, only=None):
         sel = [c for c in sel if c.get("quick")]
     if not ctx.project:
         sel = [c for c in sel if c["category"] != "project"]
-    return sel
+    return [c for c in sel if "projects" not in c or ctx.project in c["projects"]]
 
 
 def run(ctx, only=None):

@@ -70,6 +70,22 @@ class Runner(unittest.TestCase):
             self.assertEqual(sorted(checks.run(Ctx("full", "p"))[0]), ["a", "b", "c"])
             self.assertEqual(sorted(checks.run(Ctx("full", None))[0]), ["a"])
 
+    def test_scoped_entry_runs_only_for_its_projects(self):
+        entries = reg(("shared", "required", "project"), ("mine", "required", "project"))
+        entries[1]["projects"] = ["lab"]
+        ok = {k: (lambda c: checks.R("pass")) for k in ("shared", "mine")}
+        with mock.patch.object(checks, "registry", return_value=entries), mock.patch.dict(checks.IMPL, ok, clear=True):
+            self.assertEqual(sorted(checks.run(Ctx("full", "lab"))[0]), ["mine", "shared"])
+            self.assertEqual(sorted(checks.run(Ctx("full", "forge-selftest"))[0]), ["shared"])
+            self.assertEqual(sorted(checks.run(Ctx("full", None))[0]), [])
+
+    def test_only_cannot_pull_in_a_scoped_entry_for_another_project(self):
+        entries = reg(("mine", "required", "project"))
+        entries[0]["projects"] = ["lab"]
+        with mock.patch.object(checks, "registry", return_value=entries), \
+                mock.patch.dict(checks.IMPL, {"mine": lambda c: checks.R("pass")}, clear=True):
+            self.assertEqual(checks.run(Ctx("full", "other"), only=["mine"])[0], {})
+
     def test_details_are_redacted(self):
         r = self.run_with([("x", "required", "machine")], {"x": lambda c: checks.R("fail", f"bad key {FAKE_KEY}", f"hint {FAKE_KEY}")})
         self.assertNotIn(FAKE_KEY, r["x"]["detail"] + r["x"]["hint"])
