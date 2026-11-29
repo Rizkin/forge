@@ -12,7 +12,7 @@ Say what you want; the router `SKILL.md` picks:
 Stages: 1 Shape · 2 Specify & design · 3 De-risk · 4 Build in slices · 5 Integrate & validate · 6 Release/operate/learn.
 
 ## Gates
-- **HARD:** G1 go/no-go after Shape on a fixed brief (outcome, user and trigger, success measure, constraints, exclusions, top 3 risks, appetite, review date) and a build / buy / adapt / reuse decision per capability, both accepted by `bin/priorart check`; G2 spec and tickets approved; G3 irreversible actions (deploy, data deletion, force-push, production writes).
+- **HARD:** G1 go/no-go after Shape on a fixed brief (outcome, user and trigger, success measure, constraints, exclusions, top 3 risks, appetite, review date) and a build / buy / adapt / reuse decision per capability, both accepted by `bin/priorart check`; G2 spec and tickets approved; G3 irreversible actions (deploy, data deletion, force-push, production writes); G4 delivery sign-off before a user-visible release (`accepted_by`, `accepted_on`, `waived` and a 3-line receipt in the Epic, accepted by `bin/signoff check`), which G3 for that release needs.
 - **SOFT:** everything else; forge picks a default and flags it in the report. Bug fixes skip G2 unless a public contract changes.
 
 ## Commands

@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""forge delivery sign-off: the check G4 needs before a user-visible release (C9). Reads the Epic (or Story) note; writes nothing.
+
+usage: signoff check --project P --epic SLUG [--story SLUG]   # --story when the Epic has signoff: story
+Exit 1 on any refusal, and on anything it cannot read. Stage 6 asks for G3 on a user-visible release only after this exits 0.
+"""
+import argparse, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, signoff
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", choices=("check",))
+    ap.add_argument("--project", required=True)
+    ap.add_argument("--epic", required=True, help="the slug in Epic-<slug>.md")
+    ap.add_argument("--story", help="the slug in Story-<slug>.md, when the Epic signs off per Story")
+    a = ap.parse_args()
+    try:
+        name, r = signoff.gate(common.load_cfg(), a.project, a.epic, a.story)
+    except Exception as e:
+        print(f"refused: cannot run the check: {type(e).__name__}: {common.redact(str(e), 200)}")
+        return 1
+    for line in r["refused"]:
+        print("refused:", line)
+    for w in r["waived"]:
+        print("waived:", w)
+    for line in r["receipt"]:
+        print("receipt:", line)
+    print(f"ok: {name} is signed off; G3 may be asked" if not r["refused"] else f"FAIL: {len(r['refused'])} refusal(s); G4 has not passed")
+    return 1 if r["refused"] else 0
+
+
+sys.exit(main())
