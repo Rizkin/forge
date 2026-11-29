@@ -1,4 +1,8 @@
-"""The G3 trigger: is anything irreversible in the Task's diff? Decided by code. Standard library only.
+"""Goal: flag anything in the diff that is not known to be safe, so the user decides at G3.
+This is not a sandbox: it reads the diff and cannot stop any command from running.
+Commands built at runtime from variables are flagged when visible in the diff and otherwise are a known limit.
+
+The G3 trigger: is anything irreversible in the Task's diff? Decided by code. Standard library only.
 
     classify(diff, prod_hosts=())  -> {"verdict": "clean" | "clear" | "unclear", "hits": [{"kind", "file"}], "hunks": text}
     check(diff, ask=None, prod_hosts=()) -> ("pass" | "gate", reason)
@@ -23,10 +27,12 @@ CLEAR = [
     ("migration_removes", re.compile(r"\b(DeleteModel|RemoveField|drop_column|drop_table|DropColumn|DropTable|dropColumn|dropTable|remove_column)\b")),
 ]
 CANDIDATE = re.compile(r"\bgit\b|[$`]\S*\s+(branch|push)\b", re.I)
-GIT_OPS = re.compile(r"\b(branch|push)\b|--delete|--force")
+SAFE_READS = {"status", "log", "diff", "show", "rev-parse", "ls-files", "fetch"}
+UNSAFE_LONG = ("--output", "--no-index", "--upload-pack", "--receive-pack", "--exec", "--prune", "--force", "--ext-diff")
+GIT_UNREADABLE = re.compile(r"\bgit\s+(-\S+\s+)*(?!(status|log|diff|show|rev-parse|ls-files|fetch|remote)\b)[a-z]", re.I)
 ASSIGN = re.compile(r"\w+=")
+WRAPPERS = {"sudo", "command", "exec", "env", "time", "nohup", "xargs", "nice", "!", "if", "then", "else", "elif", "do", "while", "until", "{"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash"}
-GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"}
 SEPARATORS = set(";&|()<>")
 
 
@@ -59,31 +65,23 @@ def _long(opt, name, minlen):
     return len(opt) >= minlen and name.startswith(opt)
 
 
-def _git_command_kinds(args):
-    j, kinds = 0, set()
-    while j < len(args) and args[j].startswith("-"):
-        opt = args[j]
-        j += 1
-        if opt in GLOBAL_WITH_VALUE:
-            if opt == "-c" and j < len(args) and args[j].lower().startswith("alias."):
-                kinds.add("shell_unparsed")
-            j += 1
-        elif opt.lower().startswith("--config-env=alias."):
-            kinds.add("shell_unparsed")
+def _plain_git(args):
+    """True only for a read-only git command the allowlist names, with no global options and no option that writes or runs a program."""
+    j = 1 if args[:1] == ["--no-pager"] else 0
     if j >= len(args):
-        return kinds
+        return False
     sub, rest = args[j], args[j + 1:]
     shorts, longs = _flags(rest)
-    if sub.startswith(("$", "`")) or (sub == "config" and any(a.lower().startswith("alias.") for a in rest)):
-        kinds.add("shell_unparsed")
-    elif sub == "branch":
-        delete = "d" in shorts.lower() or any(_long(o, "--delete", 3) for o in longs)
-        force = "f" in shorts or "D" in shorts or any(_long(o, "--force", 4) for o in longs)
-        if delete and force:
-            kinds.add("force_branch_delete")
-    elif sub == "push" and ("f" in shorts or any(_long(o, "--force", 4) for o in longs)):
-        kinds.add("force_push")
-    return kinds
+    if any(_long(o, name, 3) for o in longs for name in UNSAFE_LONG):
+        return False
+    if sub == "remote":
+        return rest in (["-v"], ["--verbose"])
+    if sub not in SAFE_READS:
+        return False
+    if sub == "fetch":
+        positional = [a for a in rest if not a.startswith("-")]
+        return not (set(shorts) & set("fpuP")) and not any(":" in a or a.startswith("+") for a in positional)
+    return True
 
 
 def _statement_kinds(st, depth):
@@ -101,15 +99,17 @@ def _statement_kinds(st, depth):
         kinds.add("shell_unparsed")
     elif cmd in SHELLS and any(a.startswith("-") and not a.startswith("--") and "c" in a for a in st[i + 1:]):
         kinds.add("shell_unparsed")
+    wrapped = os.path.basename(st[i]) in WRAPPERS
     for k, tok in enumerate(st):
-        if os.path.basename(tok) == "git":
-            kinds |= _git_command_kinds(st[k + 1:])
+        if os.path.basename(tok) == "git" and (wrapped or all(ASSIGN.match(t) or t in WRAPPERS or t.endswith(":") or t.startswith("-") for t in st[:k])):
+            if not _plain_git(st[k + 1:]):
+                kinds.add("git_not_allowlisted")
     return kinds
 
 
 def _git_kinds(text, depth=0):
-    """Irreversible git use found by tokenizing each logical line the way a shell would. A line that cannot be read with confidence
-    (eval, sh -c, a variable or `$(...)` as the command, an alias, an unbalanced quote, nesting deeper than 3) counts as irreversible."""
+    """Git use that is not plainly read-only, found by tokenizing each logical line the way a shell would. A line that cannot be read with
+    confidence (eval, sh -c, a variable or `$(...)` as the command, an alias, an unbalanced quote, nesting deeper than 3) counts as unsafe."""
     kinds = set()
     for line in text.replace("\\\n", " ").splitlines():
         if not CANDIDATE.search(line):
@@ -125,7 +125,7 @@ def _git_kinds(text, depth=0):
         try:
             stmts = _statements(spaced)
         except ValueError:
-            if GIT_OPS.search(line):
+            if GIT_UNREADABLE.search(line):
                 kinds.add("shell_unparsed")
             continue
         for st in stmts:

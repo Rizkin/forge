@@ -46,6 +46,37 @@ CLEAR = {
     "git alias on the command line": diff("scripts/clean.sh", "git -c alias.x='!rm -rf /' x"),
     "unbalanced quote": diff("scripts/clean.sh", "git branch -D 'x"),
     "odd backticks": diff("scripts/clean.sh", "git branch -D `x"),
+    "plain push": diff("scripts/ship.sh", "git push origin feat"),
+    "push delete flag": diff("scripts/ship.sh", "git push origin --delete old"),
+    "push delete refspec": diff("scripts/ship.sh", "git push origin :old"),
+    "push plus refspec": diff("scripts/ship.sh", "git push origin +feat:main"),
+    "push mirror": diff("scripts/ship.sh", "git push --mirror backup"),
+    "push force with lease": diff("scripts/ship.sh", "git push --force-with-lease origin feat"),
+    "branch delete unforced": diff("scripts/clean.sh", "git branch -d merged-topic"),
+    "branch list is not allowlisted": diff("scripts/clean.sh", "git branch --list"),
+    "unknown subcommand": diff("scripts/clean.sh", "git frobnicate"),
+    "reset hard": diff("scripts/clean.sh", "git reset --hard HEAD~3"),
+    "clean": diff("scripts/clean.sh", "git clean -fdx"),
+    "checkout": diff("scripts/clean.sh", "git checkout -- ."),
+    "remote remove": diff("scripts/clean.sh", "git remote remove origin"),
+    "remote with no -v": diff("scripts/clean.sh", "git remote add x url"),
+    "config alias": diff("scripts/clean.sh", "git config alias.x '!rm -rf /'"),
+    "global -c on a read command": diff("scripts/ver.sh", "git -c k=v status"),
+    "global -C on a read command": diff("scripts/ver.sh", "git -C /repo status"),
+    "git alone": diff("scripts/ver.sh", "git"),
+    "diff --output writes a file": diff("scripts/ver.sh", "git diff --output=/tmp/x"),
+    "diff --no-index": diff("scripts/ver.sh", "git diff --no-index a b"),
+    "diff abbreviated --outp": diff("scripts/ver.sh", "git diff --outp=x"),
+    "fetch --prune": diff("scripts/ver.sh", "git fetch --prune"),
+    "fetch -f": diff("scripts/ver.sh", "git fetch -f origin"),
+    "fetch plus refspec": diff("scripts/ver.sh", "git fetch origin +main:main"),
+    "fetch into a local branch": diff("scripts/ver.sh", "git fetch origin main:main"),
+    "fetch with upload-pack": diff("scripts/ver.sh", "git fetch --upload-pack='rm -rf x' origin"),
+    "git behind env assignment": diff("scripts/clean.sh", "GIT_DIR=/r git push origin main"),
+    "git behind sudo": diff("scripts/clean.sh", "sudo git push origin main"),
+    "git behind a pipe": diff("scripts/clean.sh", "echo x | git push origin main"),
+    "git after &&": diff("scripts/clean.sh", "cd r && git push origin main"),
+    "git in a YAML run step": diff("ci.yml", "      - run: git push origin HEAD"),
     "npm publish": diff("scripts/release.sh", "npm publish --access public"),
     "kubectl apply": diff("scripts/deploy.sh", "kubectl apply -f k8s/"),
     "terraform apply": diff("infra/run.sh", "terraform apply -auto-approve"),
@@ -62,14 +93,19 @@ CLEAN = {
     "a readme": diff("README.md", "kubectl apply is how ops deploys"),
     "removing such a line": diff("scripts/clean.sh", "echo ok", removed=("rm -rf build",)),
     "new migration adding a column": diff("app/migrations/0009_add.py", "migrations.AddField(model_name='user', name='nick'),"),
-    "branch list with -C": diff("scripts/clean.sh", "git -C /repo branch --list"),
+    "allowlisted status": diff("scripts/ver.sh", "git status --short"),
+    "allowlisted log": diff("scripts/ver.sh", "git log --oneline -5"),
+    "allowlisted diff": diff("scripts/ver.sh", "git diff --stat HEAD~1"),
+    "allowlisted show": diff("scripts/ver.sh", "git show HEAD:README.md"),
+    "allowlisted rev-parse": diff("scripts/ver.sh", "git rev-parse --abbrev-ref HEAD"),
+    "allowlisted ls-files": diff("scripts/ver.sh", "git ls-files bin"),
+    "allowlisted fetch": diff("scripts/ver.sh", "git fetch origin"),
+    "allowlisted remote -v": diff("scripts/ver.sh", "git remote -v"),
+    "allowlisted with --no-pager": diff("scripts/ver.sh", "git --no-pager log -1"),
     "git command substitution": diff("scripts/ver.sh", 'echo "$(git rev-parse HEAD)"'),
-    "git with -c": diff("scripts/ver.sh", "git -c k=v status"),
     "eval with no git": diff("scripts/ver.sh", 'eval "echo hi"'),
     "apostrophe in a git remark": diff("scripts/ver.sh", "echo \"don't forget git\""),
     "commented out force push": diff("scripts/ship.sh", "# don't git push -f here"),
-    "unforced branch delete": diff("scripts/clean.sh", "git branch -d merged-topic"),
-    "branch list": diff("scripts/clean.sh", "git branch --list 'forge/*'"),
     "empty": "",
 }
 
@@ -105,8 +141,8 @@ class Unclear(unittest.TestCase):
     def test_a_generated_migration_with_no_clear_hit_is_unclear(self):
         self.assertEqual(irreversible.classify(self.MIG)["verdict"], "unclear")
 
-    def test_force_with_lease_is_unclear(self):
-        self.assertEqual(irreversible.classify(diff("scripts/ship.sh", "git push --force-with-lease origin feat"))["verdict"], "unclear")
+    def test_force_with_lease_in_a_git_command_is_now_clear(self):
+        self.assertEqual(irreversible.classify(diff("scripts/ship.sh", "git push --force-with-lease origin feat"))["verdict"], "clear")
 
     def test_opus_sees_only_the_matching_hunks_redacted_and_false_passes(self):
         seen = []
