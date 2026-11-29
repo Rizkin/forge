@@ -111,7 +111,7 @@ messages between me and Claude Code. You add nothing of your own.
 
 ## Review loop: Claude's work is checked by ChatGPT Astra
 After Claude finishes a unit of work (a commit, a plan or a proposal), before reporting it to me as done:
-1. From the same folder, ask Astra for a read-only review: codex exec -m gpt-6-astra -s read-only "<brief>" (confirm flags with codex exec --help once). The brief names what to review (e.g. "run git show <hash>", or the plan text) and the goal it must meet, and asks for findings only: each with severity (major/minor), where, why it matters, a suggested fix. No edits.
+1. Use forge's review script, not raw codex: ~/.claude/skills/forge/bin/review (run it with --help once; choose the openai reviewer, which is configured as gpt-6-astra). It scans what it sends for secrets and never sends .env or secrets files. Give it the brief plus the diff (git show <hash>); for a plan or a failure report, give the text as the brief. Only if bin/review cannot do it: pipe the text into codex exec -m gpt-6-astra -s read-only yourself, and tell Astra to review only the text given, without running commands or opening files.
 2. No major findings: report to me, listing any minor ones. Do not fix minor ones automatically.
 3. Major findings: send them to Claude word for word in the same session. Claude fixes them or explains why not.
 4. At most 2 rounds. Stop early if Astra repeats a finding Claude already answered.
