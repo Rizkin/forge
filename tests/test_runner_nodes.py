@@ -137,6 +137,8 @@ def tools(d):
         wt = a[a.index("--worktree") + 1]
         open(D + "/ralph.calls", "a").write(json.dumps(a) + "\\n")
         code = int(open(D + "/ralph.exit").read()) if os.path.exists(D + "/ralph.exit") else 0
+        if os.path.exists(D + "/ralph.request"):
+            print("HARD: change request from the builder: " + open(D + "/ralph.request").read().strip(), file=sys.stderr)
         if code:
             sys.exit(code)
         open(wt + "/DONE", "w").write("x")
@@ -674,6 +676,17 @@ class ChangeRequest(Case):
         self.assertEqual(self.fm()["status"], "blocked")
         self.assertIn("change request", self.fm()["blocked_reason"])
         self.assertEqual([a[a.index("--phase") + 1] for a in lines(self.d, "build.argv")], ["build"])
+        self.assertNotIn("review", self.ids())
+
+    def test_a_change_request_from_ralph_is_the_same_hard_stop(self):
+        put(self.d, "ralph.exit", "78")
+        put(self.d, "ralph.request", "split this Task in two")
+        self.run_(tier=4)
+        self.assertEqual(self.st.stage, "AwaitingGate", self.st.stop_reason)
+        self.assertEqual((self.st.gate["gate"], self.st.gate["node"]), ("hard_stop", "ralph"))
+        self.assertIn("split this Task in two", self.st.gate["summary"])
+        self.assertEqual(self.fm()["status"], "blocked")
+        self.assertEqual(lines(self.d, "build.argv"), [])
         self.assertNotIn("review", self.ids())
 
     def test_legacy_runs_stop_on_a_change_request(self):

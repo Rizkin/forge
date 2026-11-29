@@ -6,7 +6,7 @@ A hard stop (verifier FAIL at the cap, CI failing at the cap, a second exit 76, 
 gate file, never Ready. Approve = retry the node that stopped (its counters reset); reject = Stopped.
 """
 import json, os, re, tempfile, time
-from . import agentguard, checks, common, gates, irreversible, prompts, vault
+from . import agentguard, checks, common, gates, irreversible, prompts, rights, vault
 
 NOTE_CAP, DIFF_STAT_CAP, CI_TRIES = 6000, 3000, 3
 VERDICT = re.compile(r"^\s*VERDICT:\s*(PASS_NOTES|PASS\+NOTES|PASS|FAIL)\b", re.M)
@@ -176,6 +176,13 @@ class NodesMixin:
         if r.code == 75:  # quota, auth or hung on the Tier 4 route: take over at the orchestration's takeover tier
             tier = int(n.get("takeover_tier", 2))
             return self.not_empty(*self.run_builder(st.brief, "build", tier=tier))
+        if r.code == rights.EXIT:  # bin/ralph passes bin/build's stderr through, so the HARD line is in its log
+            try:
+                with open(r.err_path, encoding="utf-8", errors="replace") as f:
+                    req = rights.from_stderr(f.read()) or "see the builder's log"
+            except OSError:
+                req = "see the builder's log"
+            return self.hard_stop(f"change request from the builder (past the G2 commitment boundary): {req}")
         return self.stop(f"bin/ralph failed (exit {r.code}); see logs")
 
     def copy_learnings(self):

@@ -618,8 +618,8 @@ def main():
             record("error", f"opencode infra: {why}", "".join(raw))
             obs_call_end(seg, troute, tmodel, rc, why, "".join(raw), "error")
             sys.exit(75)
-        stop_on_change_request(ledger.text_of(troute, "".join(raw)), "".join(raw),
-                               lambda: obs_call_end(seg, troute, tmodel, rc, None, "".join(raw), "fail"))
+        parts = "\n".join((o.get("part") or {}).get("text", "") for o in common.json_lines("".join(raw)) if o.get("type") == "text")
+        stop_on_change_request(parts or ledger.text_of(troute, "".join(raw)), "".join(raw), lambda: obs_call_end(seg, troute, tmodel, rc, None, "".join(raw), "fail"))
         kind, reason, code = settle(rc, {}, run_check(a.check, wt) if a.check else None)
         obs_call_end(seg, troute, tmodel, rc, None, "".join(raw), "pass" if kind == "pass" else "fail")
         record(kind, reason, "".join(raw))

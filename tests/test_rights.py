@@ -22,6 +22,16 @@ class Request(unittest.TestCase):
         self.assertIsNone(rights.request(""))
         self.assertIsNone(rights.request(None))
 
+    def test_a_filled_in_none_slot_is_not_a_request(self):
+        for v in ("None", "none.", "**N/A**", "n/a", "- no change needed", "Nothing", "No changes needed.", "not applicable", "-"):
+            self.assertIsNone(rights.request("all green\nCHANGE REQUEST: " + v), v)
+
+    def test_a_real_request_before_a_null_one_still_counts(self):
+        self.assertEqual(rights.request("CHANGE REQUEST: add a column\nCHANGE REQUEST: none"), "add a column")
+
+    def test_a_request_that_starts_with_no_is_still_a_request(self):
+        self.assertEqual(rights.request("CHANGE REQUEST: no --sep flag; E3 needs one"), "no --sep flag; E3 needs one")
+
     def test_with_rule_is_idempotent(self):
         once = rights.with_rule("p")
         self.assertEqual(rights.with_rule(once), once)
