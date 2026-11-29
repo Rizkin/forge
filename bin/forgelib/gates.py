@@ -1,6 +1,6 @@
-"""What every builder run must satisfy before it starts: the fix-round cap and the pushed Task doc."""
+"""What every builder run must satisfy before it starts: the fix-round cap, the pushed Task doc, and G1 prior art on the Task's Epic."""
 import os, subprocess
-from . import common, skills
+from . import common, priorart, skills, vault
 
 FIX_ROUNDS = {"production": 3, "spike": 1}
 
@@ -51,4 +51,21 @@ def refusal(wt, project, task, phase, attempt):
         return (f"FAIL: {doc} is not on the pushed Task branch. Before any build, Opus writes it from "
                 "templates/task-doc.md (architecture and process, human readable); commit it and "
                 "git push -u origin <branch> (stages/4-build.md step 4).")
-    return None
+    return epic_refusal(project, task)
+
+
+def epic_refusal(project, task):
+    """The Task note's `epic:` must pass priorart.gate_epic. No readable vault, no Task note, or no `epic:` (a bug fix) is not gated."""
+    try:
+        cfg = common.load_cfg()
+        path = vault.find_task_note(cfg, project, task)
+    except Exception:
+        return None
+    if not path:
+        return None
+    target = vault.link_target(vault.read_note(path)[0].get("epic") or "")
+    if not target:
+        return None
+    if not target.startswith("Epic-"):
+        return f"FAIL: G1 prior art: the Task's epic: link {target!r} is not an Epic note"
+    return priorart.gate_epic(cfg, project, target[len("Epic-"):])

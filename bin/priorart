@@ -7,7 +7,7 @@ Exit 1 on any refusal, and on anything it cannot read.
 """
 import argparse, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, priorart, vault
+from forgelib import common, priorart
 
 
 def _read(path):
@@ -31,13 +31,7 @@ def main():
         if epic is None:
             print(f"refused: no Epic-{a.epic}.md in Forge/{a.project}")
             return 1
-        r = priorart.check(epic, _read(os.path.join(root, "Prior-art.md")))
-        if a.approved:
-            approved = str(vault.split_note(epic)[0].get("prior_art_approved") or "")
-            if not approved:
-                r["refused"].append("no prior_art_approved: G1 has not approved this prior art")
-            elif approved != r["hash"]:
-                r["refused"].append("prior art changed since G1 approved it; show it at G1 again")
+        r = (priorart.approval if a.approved else priorart.check)(epic, _read(os.path.join(root, "Prior-art.md")))
     except Exception as e:
         print(f"refused: cannot run the check: {type(e).__name__}: {common.redact(str(e), 200)}")
         return 1

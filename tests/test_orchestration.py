@@ -371,6 +371,7 @@ class Cli(unittest.TestCase):
         put(self.cfg, f'[vault]\npath = "{self.root}/vault"\nforge_dir = "Forge"\n')
         self.proj = os.path.join(self.root, "vault", "Forge", "proj")
         os.makedirs(self.proj)
+        put(os.path.join(self.proj, "Epic-e.md"), "---\ntype: epic\nstatus: todo\nshape: skipped\n---\n# Epic: e\n")
         self.env = dict(os.environ, FORGE_CONFIG=self.cfg)
 
     def run_cli(self, *args):

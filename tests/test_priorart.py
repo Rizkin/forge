@@ -1,4 +1,4 @@
-import os, subprocess, sys, tempfile, unittest
+import os, re, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "bin")
@@ -121,8 +121,9 @@ class FailedSearches(unittest.TestCase):
         self.assertTrue(has(r["refused"], "every github search failed", "waives it at G1"))
 
     def test_the_user_s_waiver_lets_it_pass_and_is_reported(self):
-        e = epic(rows=[f"| note storage | reuse | {NPM} | ok |"], extra_fm='prior_art_waiver: "2026-11-30 user: offline, go ahead"')
-        r = priorart.check(e, self.FAILED)
+        row = [f"| note storage | reuse | {NPM} | ok |"]
+        entry = waiver_entry(priorart.check(epic(rows=row), self.FAILED), "note storage", "github")
+        r = priorart.check(epic(rows=row, extra_fm=waivers(entry)), self.FAILED)
         self.assertEqual(r["refused"], [])
         self.assertTrue(has(r["waived"], "every github search failed", "offline, go ahead"))
 
@@ -135,12 +136,65 @@ class FailedSearches(unittest.TestCase):
         self.assertTrue(has(refused(e, note(lines=[f"- github | query: q | {GH}"])), "no registry search"))
 
 
+def waiver_entry(result, cap, source):
+    m = next((re.search(rf'"({re.escape(cap)} \| {source} \| [0-9a-f]{{12}}) \|', r) for r in result["refused"] if re.search(rf'"{re.escape(cap)} \| {source} \|', r)), None)
+    return m.group(1) if m else None
+
+
+def waivers(*entries):
+    return "prior_art_waivers:\n" + "\n".join(f'  - "{e} | 2026-11-30 user: offline, go ahead"' for e in entries)
+
+
+class WaiverScope(unittest.TestCase):
+    ROW = [f"| note storage | reuse | {NPM} | ok |"]
+    TWO_FAILED = note(lines=["- github | query: q | failed: offline", f"- registry | query: q | {NPM}", "- saas | query: q | failed: offline"])
+    LATER = FailedSearches.FAILED + "- github | query: retry | failed: timeout\n"
+
+    def test_a_waiver_given_for_github_does_not_waive_saas(self):
+        e = epic(rows=self.ROW, extra_fm='prior_art_waiver: "2026-11-30 user: github was offline, go ahead"')
+        self.assertTrue(has(priorart.check(e, self.TWO_FAILED)["refused"], "every saas search failed"))
+
+    def test_a_failure_recorded_after_the_waiver_needs_a_new_one(self):
+        e = epic(rows=self.ROW, extra_fm='prior_art_waiver: "2026-11-30 user: offline, go ahead"')
+        self.assertTrue(has(priorart.check(e, self.LATER)["refused"], "every github search failed"))
+
+    def test_the_refusal_names_the_entry_and_that_entry_waives_only_its_capability_and_source(self):
+        entry = waiver_entry(priorart.check(epic(rows=self.ROW), self.TWO_FAILED), "note storage", "github")
+        self.assertIsNotNone(entry)
+        r = priorart.check(epic(rows=self.ROW, extra_fm=waivers(entry)), self.TWO_FAILED)
+        self.assertTrue(has(r["waived"], "every github search failed", "offline, go ahead"))
+        self.assertTrue(has(r["refused"], "every saas search failed"))
+        saas = waiver_entry(r, "note storage", "saas")
+        self.assertEqual(priorart.check(epic(rows=self.ROW, extra_fm=waivers(entry, saas)), self.TWO_FAILED)["refused"], [])
+
+    def test_a_waiver_does_not_carry_over_to_another_capability(self):
+        caps = '["note storage", "sync"]'
+        rows = self.ROW + [f"| sync | reuse | {NPM} | ok |"]
+        n = FailedSearches.FAILED + note("sync", ["- github | query: q | failed: offline", f"- registry | query: q | {NPM}", f"- saas | query: q | {SAAS}"])
+        entry = waiver_entry(priorart.check(epic(caps=caps, rows=rows), n), "note storage", "github")
+        r = priorart.check(epic(caps=caps, rows=rows, extra_fm=waivers(entry)), n)
+        self.assertTrue(has(r["refused"], "'sync': every github search failed"))
+        self.assertFalse(has(r["refused"], "'note storage': every github search failed"))
+
+    def test_a_later_failure_for_the_same_source_voids_the_entry(self):
+        entry = waiver_entry(priorart.check(epic(rows=self.ROW), FailedSearches.FAILED), "note storage", "github")
+        e = epic(rows=self.ROW, extra_fm=waivers(entry))
+        self.assertEqual(priorart.check(e, FailedSearches.FAILED)["refused"], [])
+        r = priorart.check(e, self.LATER)
+        self.assertTrue(has(r["refused"], "every github search failed", "new waiver"))
+        self.assertEqual(r["waived"], [])
+
+    def test_a_malformed_entry_is_refused(self):
+        e = epic(rows=self.ROW, extra_fm=waivers("note storage | github"))
+        self.assertTrue(has(priorart.check(e, FailedSearches.FAILED)["refused"], "cannot read waiver"))
+
+
 class Hash(unittest.TestCase):
     def test_edits_to_the_decision_the_note_or_the_waiver_change_the_hash(self):
         base = priorart.check(epic(), note())["hash"]
         self.assertNotEqual(base, priorart.check(epic(rows=[f"| note storage | adapt | {GH} | fork it |"]), note())["hash"])
         self.assertNotEqual(base, priorart.check(epic(), note() + f"- github | query: more | {GH}\n")["hash"])
-        self.assertNotEqual(base, priorart.check(epic(extra_fm='prior_art_waiver: "x"'), note())["hash"])
+        self.assertNotEqual(base, priorart.check(epic(extra_fm=waivers("note storage | github | 0123456789ab")), note())["hash"])
 
     def test_the_approval_field_and_other_sections_do_not(self):
         base = priorart.check(epic(), note())["hash"]
@@ -197,6 +251,124 @@ class Cli(unittest.TestCase):
                            capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 1)
         self.assertIn("cannot run the check", r.stdout)
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True)
+
+
+class G1InCode(unittest.TestCase):
+    """The scripts that run anyway refuse an Epic whose prior art is missing, unapproved or changed since G1."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="priorart-g1-")
+        self.vault = os.path.join(self.tmp, "vault")
+        self.proj = os.path.join(self.vault, "Forge", "p")
+        os.makedirs(os.path.join(self.proj, "tasks"))
+        self.cfg = {"vault": {"path": self.vault, "forge_dir": "Forge"}}
+        self.cfg_file = os.path.join(self.tmp, "config.toml")
+        with open(self.cfg_file, "w") as f:
+            f.write(f'[vault]\npath = "{self.vault}"\nforge_dir = "Forge"\n')
+        self.env = dict(os.environ, FORGE_CONFIG=self.cfg_file, FORGE_STATE_DIR=os.path.join(self.tmp, "state"))
+        for k in ("FORGE_PROJECT", "FORGE_TASK", "FORGE_PHASE", "FORGE_RALPH"):
+            self.env.pop(k, None)
+        self.write("Prior-art.md", note())
+
+    def write(self, name, text):
+        with open(os.path.join(self.proj, name), "w") as f:
+            f.write(text)
+
+    def unapproved(self):
+        self.write("Epic-notes.md", epic())
+
+    def approved(self):
+        self.write("Epic-notes.md", epic(extra_fm=f"prior_art_approved: {priorart.check(epic(), note())['hash']}"))
+
+    def orch(self, *args):
+        return subprocess.run([sys.executable, os.path.join(BIN, "orchestration"), *args], env=self.env, capture_output=True, text=True)
+
+    def test_the_g2_hash_is_refused_until_g1_approved_the_prior_art(self):
+        self.unapproved()
+        r = self.orch("hash", "--project", "p")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("Epic-notes", r.stdout)
+        self.assertNotRegex(r.stdout, r"(?m)^[0-9a-f]{64}$")
+        self.approved()
+        self.assertEqual(self.orch("hash", "--project", "p").returncode, 0)
+
+    def test_the_g2_hash_is_refused_when_the_prior_art_changed_after_g1(self):
+        self.approved()
+        self.write("Prior-art.md", note() + f"- saas | query: later | {SAAS}\n")
+        r = self.orch("hash", "--project", "p")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("changed since G1", r.stdout)
+
+    def test_the_g2_hash_is_refused_with_no_prior_art_at_all(self):
+        self.write("Epic-notes.md", "---\ntype: epic\nstatus: todo\n---\n# Epic: notes\n")
+        self.assertEqual(self.orch("hash", "--project", "p").returncode, 1)
+
+    def test_an_epic_that_skipped_shape_and_a_done_epic_pass(self):
+        self.write("Epic-notes.md", "---\ntype: epic\nstatus: todo\nshape: skipped\n---\n# Epic: notes\n")
+        self.write("Epic-old.md", "---\ntype: epic\nstatus: done\n---\n# Epic: old\n")
+        r = self.orch("hash", "--project", "p")
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_a_project_with_no_epic_is_refused(self):
+        self.assertEqual(self.orch("hash", "--project", "p").returncode, 1)
+
+    def test_applying_a_pending_change_does_not_reset_approved_hash_over_unapproved_prior_art(self):
+        import copy
+        from forgelib import orchestration as orch, orchsave, render, vault
+        self.approved()
+        glob = orch.load("p", cfg=self.cfg)["levels"]["global"]
+        text = orch.render_note("p", glob)
+        text = render.set_frontmatter(text, {"approved_at": "2026-11-20T10:02Z", "approved_hash": orch.hash_field(glob)})
+        self.write("Orchestration.md", text)
+        path = os.path.join(self.proj, "Orchestration.md")
+        desired = copy.deepcopy(orch.load("p", cfg=self.cfg)["merged"])
+        desired["lanes"] = 2
+        code, out = orchsave.save(self.cfg, {"project": "p", "level": "project", "desired": desired, "sha": vault.sha256_file(path)})
+        self.assertTrue(out.get("pending"), out)
+        self.unapproved()
+        code, out = orchsave.decide(self.cfg, {"project": "p", "level": "project", "decision": "apply", "confirmed": True, "sha": vault.sha256_file(path)})
+        self.assertNotEqual(code, 200, out)
+        self.assertIn("prior art", out["error"])
+        self.assertEqual(orch.load("p", cfg=self.cfg)["approved"]["approved_hash"], orch.hash_field(glob))
+
+    def repo(self, task):
+        root = tempfile.mkdtemp(dir=self.tmp)
+        remote, wt = os.path.join(root, "remote.git"), os.path.join(root, "wt")
+        git(root, "init", "-q", "--bare", remote)
+        git(root, "clone", "-q", remote, wt)
+        git(wt, "checkout", "-q", "-b", "forge/" + task)
+        os.makedirs(os.path.join(wt, "docs", "forge"))
+        with open(os.path.join(wt, "docs", "forge", task + ".md"), "w") as f:
+            f.write("# doc\n")
+        git(wt, "add", "-A")
+        git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+        git(wt, "push", "-q", "-u", "origin", "forge/" + task)
+        return wt
+
+    def build(self, task):
+        self.write(os.path.join("tasks", task + "-x.md"), f'---\ntype: task\nstatus: todo\nepic: "[[Epic-notes]]"\n---\n# T\n')
+        return subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", "1", "--worktree", self.repo(task), "--prompt", "x",
+                               "--dry", "--project", "p", "--task", task], capture_output=True, text=True, env=self.env, timeout=90)
+
+    def test_the_build_runner_refuses_a_task_whose_epic_prior_art_is_unapproved(self):
+        self.unapproved()
+        r = self.build("T-1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("prior art", r.stderr)
+        self.assertIn("Epic-notes", r.stderr)
+
+    def test_the_build_runner_refuses_a_task_whose_epic_is_missing(self):
+        r = self.build("T-2")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Epic-notes", r.stderr)
+
+    def test_the_build_runner_lets_an_approved_epic_through(self):
+        self.approved()
+        self.assertNotIn("prior art", self.build("T-3").stderr)
 
 
 if __name__ == "__main__":

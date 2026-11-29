@@ -28,7 +28,7 @@ Run domain grilling (`reference/grilling.md`) on whatever remains fuzzy. Glossar
 
 Before G1, list the major capabilities in the Epic frontmatter (`capabilities: [..]`, `skill_work: true|false`). For each, search GitHub, the package registries for the stack, and existing SaaS and APIs; for skill or agent work, also Claude Code skill packs and plugin registries. Use only search tools this session already has; never add one without asking. Record every query in `Forge/<project>/Prior-art.md` (`templates/prior-art.md`), one per project, failures included. Write the Epic's `## Prior art` section (<=10 lines, `templates/epic.md`): capability → build / buy / adapt / reuse → evidence links (only links the recorded searches returned, or `no results`) → why.
 
-Run `bin/priorart check --project <project> --epic <slug>`. G1 is not presented while it refuses, with one exception: a source whose searches all failed (offline, refused). Show that refusal at G1 and ask the user to waive it or wait for a retry. Only on the user's explicit waiver, record it as `prior_art_waiver: "<date> <their words>"` in the Epic frontmatter and run the check again.
+Run `bin/priorart check --project <project> --epic <slug>`. G1 is not presented while it refuses, with one exception: a source whose searches all failed (offline, refused). Show that refusal at G1 and ask the user to waive it or wait for a retry. Only on the user's explicit waiver, add the entry the refusal prints to the Epic's `prior_art_waivers` list, ending in `<date> <their words>`, and run the check again. An entry covers that capability, that source and those failed searches only; any other or later failure needs a new waiver.
 
 ## Output
 

@@ -13,7 +13,7 @@ the runner refuses a pipeline that fails validation, and it is dropped again onc
 """
 import copy, json, os, re, time
 
-from . import common, orchestration as orch, pending, render, vault
+from . import common, orchestration as orch, pending, priorart, render, vault
 
 HARD = "hard gate:"
 FLAG = "confirm_remove_hard_gate"
@@ -247,6 +247,9 @@ def decide(cfg, body, forge_dir=None):
     left = problems + orch.validate(merged)
     if left:
         return 422, {"error": "the pending change is no longer valid", "errors": left}
+    why = priorart.gate_project(cfg, project) if level == "project" else None
+    if why:
+        return 409, {"error": why}
     out = _note_after_save(cfg, project, level, pending.strip(text), new, merged)
     if level == "project":
         out = render.set_frontmatter(out, {"approved_at": now_iso(), "approved_hash": orch.hash_field(new)})
