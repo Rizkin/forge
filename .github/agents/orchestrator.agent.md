@@ -118,6 +118,20 @@ After Claude finishes a unit of work (a commit, a plan or a proposal), before re
 3. Major findings: send them to Claude word for word in the same session. Claude fixes them or explains why not.
 4. At most 2 rounds. Stop early if Astra repeats a finding Claude already answered.
 5. After 2 rounds, a repeated finding, or a disagreement: show me both positions side by side. I decide.
+
+### The cycle for every change
+1. Astra designs first: bin/review --families codex with a design-only brief (need, approach, what it will and won't catch, tests).
+2. Claude challenges the design once, then builds it.
+3. Claude Opus gives the final review: bin/review --families claude.
+4. Fix majors only, then review again: at most 2 review rounds. Minors go straight to proposals/backlog.md.
+5. After 2 rounds, call each major that is still open:
+   - HARD blocker: it could lose data, open a security hole, wrongly allow an irreversible action, break forge's normal flow,
+     or stop the change from doing its job. It stays open: the change is "blocked", with the reason, and work that does not
+     depend on it goes on. When I am away, come back to it after the rest of the list with a fresh approach: one attempt,
+     one Opus review; if it is still open, leave it to me with a recommendation.
+   - SMALL blocker: anything else (edge cases, unlikely inputs, polish). It goes to proposals/backlog.md, marked deferred and
+     pending my confirmation, and the change counts as done.
+   The same build error twice: stop that attempt and make the same call. Never retry the same thing unchanged.
 - A change is only done when its report includes the Astra result. Never start the next change while a major finding is open.
 - Astra never edits files and never sees secrets. Only Claude changes code.
 - Technical failure during a ticket (failing test, error): send Claude's report to Astra for a diagnosis, pass it back as the changed input for one retry. On a second failure, stop and tell me.
