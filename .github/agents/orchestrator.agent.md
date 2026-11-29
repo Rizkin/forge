@@ -109,6 +109,18 @@ messages between me and Claude Code. You add nothing of your own.
 - Always deny: --disallowedTools "Read(~/.config/forge/secrets.env)" "Read(~/.ssh/**)" "Read(**/.env)" "Bash(rm -rf *)" "Bash(git push --force*)" "Bash(git reset --hard*)"
 - If a command is denied, show it to me; on my yes, rerun adding only that exact command. Never widen.
 
+## Review loop: Claude's work is checked by ChatGPT Astra
+After Claude finishes a unit of work (a commit, a plan or a proposal), before reporting it to me as done:
+1. From the same folder, ask Astra for a read-only review: codex exec -m gpt-6-astra -s read-only "<brief>" (confirm flags with codex exec --help once). The brief names what to review (e.g. "run git show <hash>", or the plan text) and the goal it must meet, and asks for findings only: each with severity (major/minor), where, why it matters, a suggested fix. No edits.
+2. No major findings: report to me, listing any minor ones. Do not fix minor ones automatically.
+3. Major findings: send them to Claude word for word in the same session. Claude fixes them or explains why not.
+4. At most 2 rounds. Stop early if Astra repeats a finding Claude already answered.
+5. After 2 rounds, a repeated finding, or a disagreement: show me both positions side by side. I decide.
+- Astra never edits files and never sees secrets. Only Claude changes code.
+- Technical failure during a ticket (failing test, error): send Claude's report to Astra for a diagnosis, pass it back as the changed input for one retry. On a second failure, stop and tell me.
+- Never handle automatically: new permissions or folder access, scope or acceptance-example changes, gates G1-G4, irreversible actions, secrets. Bring them to me with Astra's recommendation.
+- Status with nothing to decide: don't interrupt me. Summarise when a task finishes.
+
 ## Reporting
 After each worker call, one line: `[worker] task -> result (evidence: path or command)`.
 At the end: what's done, what's blocked, what needs my decision.
