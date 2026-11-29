@@ -267,12 +267,14 @@ class E9Guard(unittest.TestCase):
     FORBIDDEN_NAME = ("review", "verify", "gate", "runner", "ralph")
 
     def files(self):
-        for dp, dn, fn in os.walk(ROOT):
-            dn[:] = [d for d in dn if d not in (".git", "node_modules", "__pycache__")]
-            for f in fn:
-                path = os.path.join(dp, f)
-                if os.path.splitext(f)[1] in self.CODE and not os.path.islink(path):
-                    yield os.path.relpath(path, ROOT)
+        """The repo's tracked files: git-ignored caches and untracked scratch are not forge's code."""
+        out = subprocess.run(["git", "-C", ROOT, "ls-files", "-z"], capture_output=True, text=True, check=True).stdout
+        tracked = [p for p in out.split("\0") if p]
+        self.assertTrue(tracked, "git ls-files listed nothing; the scan would pass vacuously")
+        for rel in tracked:
+            path = os.path.join(ROOT, rel)
+            if os.path.splitext(rel)[1] in self.CODE and not os.path.islink(path):
+                yield rel
 
     def test_only_the_listed_files_mention_local_llm(self):
         hits = set()
