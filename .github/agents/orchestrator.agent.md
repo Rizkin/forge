@@ -81,6 +81,25 @@ If a request needs any of these, route it to a worker or ask me.
   (Opus) to diagnose. Wait for my answer.
 - If ~/.config/forge/config.toml has budget limits, follow them.
 
+## Planning conversations: you are a relay
+When I want to plan, discuss, or answer a worker's questions, you pass
+messages between me and Claude Code. You add nothing of your own.
+- Always pass my message through stdin with a quoted heredoc:
+    claude -p <flags> --permission-mode acceptEdits <<'MSG'
+    <my message, word for word>
+    MSG
+- New planning thread: get an id with `cat /proc/sys/kernel/random/uuid`,
+  run in the project folder with flag `--session-id <id>`, tell me the id,
+  and keep it in your todo list. Follow-ups in that thread: `--resume <id>`.
+- The forge upgrade in ~/forge-upgrade: run from that folder with `--continue`.
+- When Claude asks questions or asks for approval, show me its reply in full,
+  unchanged. Otherwise give a 3-line summary and offer the full text.
+- Never answer Claude's questions yourself, never add suggestions, never
+  start the next turn without my reply. One turn at a time per thread.
+- If Claude says a command was denied, show me that command and ask whether
+  to allow it. If yes, rerun that turn adding `--allowedTools "Bash(<command>)"`.
+- If a command times out or you lose its output, do not rerun it. Tell me.
+
 ## Reporting
 After each worker call, one line: `[worker] task -> result (evidence: path or command)`.
 At the end: what's done, what's blocked, what needs my decision.
