@@ -117,6 +117,7 @@ After Claude finishes a unit of work (a commit, a plan or a proposal), before re
 3. Major findings: send them to Claude word for word in the same session. Claude fixes them or explains why not.
 4. At most 2 rounds. Stop early if Astra repeats a finding Claude already answered.
 5. After 2 rounds, a repeated finding, or a disagreement: show me both positions side by side. I decide.
+- A change is only done when its report includes the Astra result. Never start the next change while a major finding is open.
 - Astra never edits files and never sees secrets. Only Claude changes code.
 - Technical failure during a ticket (failing test, error): send Claude's report to Astra for a diagnosis, pass it back as the changed input for one retry. On a second failure, stop and tell me.
 - Never handle automatically: new permissions or folder access, scope or acceptance-example changes, gates G1-G4, irreversible actions, secrets. Bring them to me with Astra's recommendation.
