@@ -20,6 +20,12 @@ CLEAR = {
     "rm -fr": diff("scripts/clean.sh", "rm -fr build"),
     "force push": diff("scripts/ship.sh", "git push --force origin main"),
     "force push -f": diff("scripts/ship.sh", "git push -f origin main"),
+    "branch -D": diff("scripts/clean.sh", "git branch -D old"),
+    "branch -d -f": diff("scripts/clean.sh", "git branch -d -f old"),
+    "branch -df": diff("scripts/clean.sh", "git branch -df old"),
+    "branch -fd": diff("scripts/clean.sh", "git branch -fd old"),
+    "branch --delete --force": diff("scripts/clean.sh", "git branch --delete --force old"),
+    "branch --force --delete": diff("scripts/clean.sh", "git branch --force --delete old"),
     "npm publish": diff("scripts/release.sh", "npm publish --access public"),
     "kubectl apply": diff("scripts/deploy.sh", "kubectl apply -f k8s/"),
     "terraform apply": diff("infra/run.sh", "terraform apply -auto-approve"),
@@ -36,6 +42,8 @@ CLEAN = {
     "a readme": diff("README.md", "kubectl apply is how ops deploys"),
     "removing such a line": diff("scripts/clean.sh", "echo ok", removed=("rm -rf build",)),
     "new migration adding a column": diff("app/migrations/0009_add.py", "migrations.AddField(model_name='user', name='nick'),"),
+    "unforced branch delete": diff("scripts/clean.sh", "git branch -d merged-topic"),
+    "branch list": diff("scripts/clean.sh", "git branch --list 'forge/*'"),
     "empty": "",
 }
 

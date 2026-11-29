@@ -107,7 +107,7 @@ messages between me and Claude Code. You add nothing of your own.
 - Always allow, by exact git subcommand (a broad "Bash(git *)" would let `git -c alias.x='!cmd' x` run any shell command unprompted): --allowedTools "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(git add *)" "Bash(git commit *)" "Bash(git branch*)" "Bash(git worktree *)" "Bash(pytest *)" "Bash(python -m pytest *)"
 - For normal project work only, never for work on forge itself: also allow "Bash(/home/rizwa/.claude/skills/forge/bin/*)"
 - Exception: Copilot may run the live ~/.claude/skills/forge/bin/review to review work on forge itself, because it only sends a secret-scanned diff to a reviewer and changes no code. A Claude session working on forge still never runs live forge scripts.
-- Always deny: --disallowedTools "Read(~/.config/forge/secrets.env)" "Read(~/.ssh/**)" "Read(**/.env)" "Bash(rm -rf *)" "Bash(git push --force*)" "Bash(git reset --hard*)" "Bash(git -c *)" "Bash(git config*)" "Bash(git --config-env*)" "Bash(git * --no-index*)" "Bash(git * --output*)" "Bash(git branch -D*)" "Bash(git branch -d*)"
+- Always deny: --disallowedTools "Read(~/.config/forge/secrets.env)" "Read(~/.ssh/**)" "Read(**/.env)" "Bash(rm -rf *)" "Bash(git push --force*)" "Bash(git reset --hard*)" "Bash(git -c *)" "Bash(git config*)" "Bash(git --config-env*)" "Bash(git * --no-index*)" "Bash(git * --output*)" "Bash(git branch *-D*)" "Bash(git branch *-d*)" "Bash(git branch *-f*)" "Bash(git branch *--delete*)" "Bash(git branch *--force*)"
 - If a command is denied, show it to me; on my yes, rerun adding only that exact command. Never widen.
 
 ## Review loop: Claude's work is checked by ChatGPT Astra

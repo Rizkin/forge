@@ -23,6 +23,22 @@ CLEAR = [
                           r"\bhelm\s+(upgrade|install)\b|\bdocker\s+push\b")),
     ("migration_removes", re.compile(r"\b(DeleteModel|RemoveField|drop_column|drop_table|DropColumn|DropTable|dropColumn|dropTable|remove_column)\b")),
 ]
+BRANCH_CMD = re.compile(r"\bgit\s+branch\b([^\n;&|]*)")
+
+
+def _forced_branch_delete(text):
+    """`git branch` that deletes and forces: -D, -d -f, -df, -fd, --delete --force, --force --delete, in any order."""
+    for m in BRANCH_CMD.finditer(text):
+        args = m.group(1).split()
+        shorts = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+        longs = {a.split("=")[0] for a in args if a.startswith("--")}
+        delete = "d" in shorts.lower() or "--delete" in longs
+        force = "f" in shorts or "D" in shorts or "--force" in longs
+        if delete and force:
+            return True
+    return False
+
+
 DELETE = re.compile(r"\bDELETE\s+FROM\b", re.I)
 WHERE = re.compile(r"\bWHERE\b", re.I)
 FORCE_LEASE = re.compile(r"--force-with-lease")
@@ -69,6 +85,8 @@ def classify(diff, prod_hosts=()):
             continue
         text = "\n".join(added)
         kinds = [k for k, rx in CLEAR if rx.search(text)]
+        if _forced_branch_delete(text):
+            kinds.append("force_branch_delete")
         if _delete_without_where(added):
             kinds.append("delete_no_where")
         if any(h and h in text for h in prod_hosts):
