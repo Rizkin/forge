@@ -7,7 +7,7 @@ Only added lines are scanned, and not docs (.md, .rst, .txt, docs/). A clear hit
 judge (a generated migration, a --force-with-lease push) goes to `ask(hunks)`: one Opus call with just the matching hunks, redacted.
 Its answer must contain `irreversible: false` to pass; `true`, anything else, no answer or no `ask` waits for the user. Never a local model (E9).
 """
-import re
+import os, re, shlex
 from . import common
 
 DOCS = re.compile(r"(^|/)docs?/|\.(md|rst|txt)$", re.I)
@@ -17,26 +17,120 @@ CLEAR = [
     ("truncate", re.compile(r"\bTRUNCATE\b", re.I)),
     ("alter_drop", re.compile(r"\bALTER\s+TABLE\b.*\bDROP\b", re.I)),
     ("rm_rf", re.compile(r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\b)")),
-    ("force_push", re.compile(r"\bgit\s+push\b[^\n]*(--force(?!-with-lease)\b|\s-f\b)")),
     ("deploy", re.compile(r"\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bkubectl\s+(apply|delete)\b|"
                           r"\bterraform\s+(apply|destroy)\b|\bfly\s+deploy\b|\bvercel\b[^\n]*--prod\b|\bgh\s+release\s+create\b|"
                           r"\bhelm\s+(upgrade|install)\b|\bdocker\s+push\b")),
     ("migration_removes", re.compile(r"\b(DeleteModel|RemoveField|drop_column|drop_table|DropColumn|DropTable|dropColumn|dropTable|remove_column)\b")),
 ]
-BRANCH_CMD = re.compile(r"\bgit\s+branch\b([^\n;&|]*)")
+CANDIDATE = re.compile(r"\bgit\b|[$`]\S*\s+(branch|push)\b", re.I)
+GIT_OPS = re.compile(r"\b(branch|push)\b|--delete|--force")
+ASSIGN = re.compile(r"\w+=")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash"}
+GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"}
+SEPARATORS = set(";&|()<>")
 
 
-def _forced_branch_delete(text):
-    """`git branch` that deletes and forces: -D, -d -f, -df, -fd, --delete --force, --force --delete, in any order."""
-    for m in BRANCH_CMD.finditer(text):
-        args = m.group(1).split()
-        shorts = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
-        longs = {a.split("=")[0] for a in args if a.startswith("--")}
-        delete = "d" in shorts.lower() or "--delete" in longs
-        force = "f" in shorts or "D" in shorts or "--force" in longs
+def _statements(line):
+    lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    out, cur = [], []
+    for tok in lex:
+        if set(tok) <= SEPARATORS:
+            out.append(cur)
+            cur = []
+        elif tok != "$":
+            cur.append(tok)
+    return [s for s in out + [cur] if s]
+
+
+def _flags(args):
+    shorts, longs = "", []
+    for a in args:
+        if a == "--":
+            break
+        if a.startswith("--"):
+            longs.append(a.split("=")[0])
+        elif a.startswith("-") and len(a) > 1:
+            shorts += a[1:]
+    return shorts, longs
+
+
+def _long(opt, name, minlen):
+    return len(opt) >= minlen and name.startswith(opt)
+
+
+def _git_command_kinds(args):
+    j, kinds = 0, set()
+    while j < len(args) and args[j].startswith("-"):
+        opt = args[j]
+        j += 1
+        if opt in GLOBAL_WITH_VALUE:
+            if opt == "-c" and j < len(args) and args[j].lower().startswith("alias."):
+                kinds.add("shell_unparsed")
+            j += 1
+        elif opt.lower().startswith("--config-env=alias."):
+            kinds.add("shell_unparsed")
+    if j >= len(args):
+        return kinds
+    sub, rest = args[j], args[j + 1:]
+    shorts, longs = _flags(rest)
+    if sub.startswith(("$", "`")) or (sub == "config" and any(a.lower().startswith("alias.") for a in rest)):
+        kinds.add("shell_unparsed")
+    elif sub == "branch":
+        delete = "d" in shorts.lower() or any(_long(o, "--delete", 3) for o in longs)
+        force = "f" in shorts or "D" in shorts or any(_long(o, "--force", 4) for o in longs)
         if delete and force:
-            return True
-    return False
+            kinds.add("force_branch_delete")
+    elif sub == "push" and ("f" in shorts or any(_long(o, "--force", 4) for o in longs)):
+        kinds.add("force_push")
+    return kinds
+
+
+def _statement_kinds(st, depth):
+    kinds = set()
+    for tok in st:
+        if " " in tok and CANDIDATE.search(tok):
+            kinds |= _git_kinds(tok, depth + 1)
+    i = 0
+    while i < len(st) and ASSIGN.match(st[i]):
+        i += 1
+    if i >= len(st):
+        return kinds
+    cmd = os.path.basename(st[i])
+    if cmd.startswith(("$", "`")) or cmd in ("eval", "alias"):
+        kinds.add("shell_unparsed")
+    elif cmd in SHELLS and any(a.startswith("-") and not a.startswith("--") and "c" in a for a in st[i + 1:]):
+        kinds.add("shell_unparsed")
+    for k, tok in enumerate(st):
+        if os.path.basename(tok) == "git":
+            kinds |= _git_command_kinds(st[k + 1:])
+    return kinds
+
+
+def _git_kinds(text, depth=0):
+    """Irreversible git use found by tokenizing each logical line the way a shell would. A line that cannot be read with confidence
+    (eval, sh -c, a variable or `$(...)` as the command, an alias, an unbalanced quote, nesting deeper than 3) counts as irreversible."""
+    kinds = set()
+    for line in text.replace("\\\n", " ").splitlines():
+        if not CANDIDATE.search(line):
+            continue
+        if depth >= 3:
+            kinds.add("shell_unparsed")
+            continue
+        parts = line.split("`")
+        if len(parts) % 2 == 0:
+            kinds.add("shell_unparsed")
+            continue
+        spaced = "".join(p + (" ( " if n % 2 == 0 else " ) ") for n, p in enumerate(parts[:-1])) + parts[-1]
+        try:
+            stmts = _statements(spaced)
+        except ValueError:
+            if GIT_OPS.search(line):
+                kinds.add("shell_unparsed")
+            continue
+        for st in stmts:
+            kinds |= _statement_kinds(st, depth)
+    return kinds
 
 
 DELETE = re.compile(r"\bDELETE\s+FROM\b", re.I)
@@ -85,8 +179,7 @@ def classify(diff, prod_hosts=()):
             continue
         text = "\n".join(added)
         kinds = [k for k, rx in CLEAR if rx.search(text)]
-        if _forced_branch_delete(text):
-            kinds.append("force_branch_delete")
+        kinds += sorted(_git_kinds(text))
         if _delete_without_where(added):
             kinds.append("delete_no_where")
         if any(h and h in text for h in prod_hosts):
