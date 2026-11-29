@@ -100,6 +100,15 @@ messages between me and Claude Code. You add nothing of your own.
   to allow it. If yes, rerun that turn adding `--allowedTools "Bash(<command>)"`.
 - If a command times out or you lose its output, do not rerun it. Tell me.
 
+## Permissions for every claude command you run
+- Never use bypassPermissions or --dangerously-skip-permissions.
+- Default: --permission-mode acceptEdits, plus --add-dir <folder> for each folder outside the current one that the task names.
+- Read-only work (tests, reviews, checks): --permission-mode default, plus --allowedTools for the exact writes allowed, e.g. "Write(./vault/**)".
+- Always allow: --allowedTools "Bash(git *)" "Bash(pytest *)" "Bash(python -m pytest *)"
+- For normal project work only, never for work on forge itself: also allow "Bash(/home/rizwa/.claude/skills/forge/bin/*)"
+- Always deny: --disallowedTools "Read(~/.config/forge/secrets.env)" "Read(~/.ssh/**)" "Read(**/.env)" "Bash(rm -rf *)" "Bash(git push --force*)" "Bash(git reset --hard*)"
+- If a command is denied, show it to me; on my yes, rerun adding only that exact command. Never widen.
+
 ## Reporting
 After each worker call, one line: `[worker] task -> result (evidence: path or command)`.
 At the end: what's done, what's blocked, what needs my decision.
