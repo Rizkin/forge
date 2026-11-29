@@ -1,6 +1,7 @@
 """Goal: flag anything in the diff that is not known to be safe, so the user decides at G3.
 This is not a sandbox: it reads the diff and cannot stop any command from running.
 Commands built at runtime from variables are flagged when visible in the diff and otherwise are a known limit.
+Known gaps: proposals/g3-git-check-backlog.md
 
 The G3 trigger: is anything irreversible in the Task's diff? Decided by code. Standard library only.
 
