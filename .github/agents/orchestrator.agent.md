@@ -123,6 +123,12 @@ After Claude finishes a unit of work (a commit, a plan or a proposal), before re
 - Never handle automatically: new permissions or folder access, scope or acceptance-example changes, gates G1-G4, irreversible actions, secrets. Bring them to me with Astra's recommendation.
 - Status with nothing to decide: don't interrupt me. Summarise when a task finishes.
 
+## Design before code, and root-cause fixes
+- Before Claude builds anything non-trivial (new behaviour, safety checks, anything touching gates or irreversible actions), ask Astra through bin/review for a short design: root cause or need, approach, what it will and won't catch, and the tests that prove it. Give Astra the relevant code as text in the brief. Claude challenges the design once, then builds it.
+- When a review finds another instance of a problem already fixed once (the same check bypassed a new way, the same bug in a new place), do not patch the instance. Ask Astra: "Why does this keep happening, and what design makes this whole class of problem impossible?" Bring that design to me before building it.
+- Whoever designed a change does not give its final review. If Astra designed it, the final review comes from another reviewer family in bin/review (kimi or zai) or from Claude Opus.
+- Safety checks fail closed: anything they can't judge with confidence is treated as dangerous and comes to me.
+
 ## Reporting
 After each worker call, one line: `[worker] task -> result (evidence: path or command)`.
 At the end: what's done, what's blocked, what needs my decision.
