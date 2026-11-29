@@ -1,4 +1,5 @@
-"""C7: the prior-art check G1 needs. It reads the Epic and the project's Prior-art note and never fetches a link: the user judges the links at G1.
+"""C7: the prior-art check G1 needs, plus the C8 brief (forgelib/brief.py): the hash, and so prior_art_approved, covers both.
+It reads the Epic and the project's Prior-art note and never fetches a link: the user judges the links at G1.
 
     check(epic_text, note_text) -> {"refused": [..], "waived": [..], "hash": hex}
     approval(epic_text, note_text) -> the same, also refused unless prior_art_approved matches the hash
@@ -13,7 +14,7 @@ those failed search lines, so a waiver covers that capability, that source and t
 An Epic with `shape: skipped` (no Shape, so no G1) or `status: done` is not gated.
 """
 import hashlib, json, os, re
-from . import common, vault
+from . import brief, common, vault
 
 DECISIONS = {"build", "buy", "adapt", "reuse"}
 SOURCES = ("github", "registry", "saas")
@@ -119,7 +120,10 @@ def check(epic_text, note_text):
     body_lines = body.rstrip("\n").split("\n")
     if len(body_lines) > EPIC_CAP:
         refused.append(f"Epic is {len(body_lines)} lines; the cap is {EPIC_CAP}")
-    section = _sections(body).get("prior art")
+    sections = _sections(body)
+    brief_refused, brief_lines = brief.check(sections)
+    refused.extend(brief_refused)
+    section = sections.get("prior art")
     if section is None:
         refused.append("Epic has no '## Prior art' section")
         section = []
@@ -175,7 +179,8 @@ def check(epic_text, note_text):
     for cap in rows:
         if cap not in caps:
             refused.append(f"prior-art row '{cap}' is not a declared capability")
-    canon = json.dumps({"caps": caps, "skill_work": skill_work, "waivers": sorted(waiver_canon), "section": section, "note": note_body.strip()}, sort_keys=True)
+    canon = json.dumps({"caps": caps, "skill_work": skill_work, "waivers": sorted(waiver_canon), "section": section, "note": note_body.strip(),
+                        "brief": [l.strip() for l in brief_lines]}, sort_keys=True)
     return {"refused": refused, "waived": waived, "hash": hashlib.sha256(canon.encode()).hexdigest()}
 
 

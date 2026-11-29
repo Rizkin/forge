@@ -8,11 +8,29 @@ from forgelib import priorart  # noqa: E402
 GH, NPM, SAAS = "https://github.com/acme/notes", "https://www.npmjs.com/package/notes", "https://notes.example.com"
 
 
-def epic(caps='["note storage"]', skill="false", rows=None, extra_fm="", extra_body=""):
+BRIEF = {
+    "Outcome": "I can find any note I wrote in under five seconds",
+    "User and trigger": "me, when I remember a note but not where it is",
+    "Success measure": "I used it 5 times in a week and found the note each time",
+    "Constraints": "hosting: none, runs locally; cost: $0; privacy: notes never leave the machine; latency: under 1 s; irreversible: none",
+    "Exclusions": "sync, sharing, editing",
+    "Risks": "1. the index goes stale; 2. big vaults are slow; 3. odd encodings",
+    "Appetite": "time: 2 days; cost: $5",
+    "Review date": "2026-12-30",
+}
+
+
+def brief_section(fields=None):
+    fields = BRIEF if fields is None else fields
+    return "\n".join(["## Brief", *(f"- {k}: {v}" for k, v in fields.items())])
+
+
+def epic(caps='["note storage"]', skill="false", rows=None, extra_fm="", extra_body="", brief=None):
     rows = rows if rows is not None else [f"| note storage | reuse | {GH} | maintained, MIT, does all we need |"]
     fm = "\n".join(l for l in ["type: epic", f"capabilities: {caps}" if caps else "", f"skill_work: {skill}" if skill else "", extra_fm] if l)
     section = "\n".join(["## Prior art", "Searches: [[Prior-art]]", "| Capability | Decision | Evidence | Why |", "|---|---|---|---|", *rows])
-    return f"---\n{fm}\n---\n# Epic: notes\n\n## Problem\nx\n\n{section}\n\n## Out of scope\n{extra_body}\n"
+    b = brief_section() if brief is None else brief
+    return f"---\n{fm}\n---\n# Epic: notes\n\n{b}\n\n## Problem\nx\n\n{section}\n\n## Out of scope\n{extra_body}\n"
 
 
 def note(cap="note storage", lines=None):
@@ -196,9 +214,89 @@ class Hash(unittest.TestCase):
         self.assertNotEqual(base, priorart.check(epic(), note() + f"- github | query: more | {GH}\n")["hash"])
         self.assertNotEqual(base, priorart.check(epic(extra_fm=waivers("note storage | github | 0123456789ab")), note())["hash"])
 
+    def test_an_edit_to_the_brief_changes_the_hash(self):
+        base = priorart.check(epic(), note())["hash"]
+        self.assertNotEqual(base, priorart.check(epic(brief=brief_section(dict(BRIEF, Exclusions="sync"))), note())["hash"])
+
     def test_the_approval_field_and_other_sections_do_not(self):
         base = priorart.check(epic(), note())["hash"]
         self.assertEqual(base, priorart.check(epic(extra_fm="prior_art_approved: abc", extra_body="more"), note())["hash"])
+
+
+class Brief(unittest.TestCase):
+    """C8: G1 approves a brief with fixed fields; the G1 check refuses one that is missing, partial or still the template."""
+
+    def b(self, **change):
+        fields = dict(BRIEF)
+        for k, v in change.items():
+            k = k.replace("_", " ").capitalize()
+            if v is None:
+                fields.pop(k)
+            else:
+                fields[k] = v
+        return refused(epic(brief=brief_section(fields)))
+
+    def test_a_complete_brief_passes(self):
+        self.assertEqual(refused(epic()), [])
+
+    def test_no_brief_section_is_refused(self):
+        self.assertTrue(has(refused(epic(brief="")), "no '## Brief' section"))
+
+    def test_every_field_is_required(self):
+        for k in BRIEF:
+            fields = {x: v for x, v in BRIEF.items() if x != k}
+            self.assertTrue(has(refused(epic(brief=brief_section(fields))), f"no '{k.lower()}' line"), k)
+
+    def test_the_template_placeholder_is_not_a_value(self):
+        self.assertTrue(has(self.b(outcome="<one user-visible sentence>"), "'outcome' is not filled in"))
+        self.assertTrue(has(self.b(outcome=""), "'outcome' is not filled in"))
+
+    def test_the_outcome_is_one_sentence(self):
+        self.assertTrue(has(self.b(outcome="I find notes fast. It also syncs."), "one sentence"))
+
+    def test_constraints_name_all_five_and_none_is_allowed(self):
+        self.assertTrue(has(self.b(constraints="hosting: none; cost: $0"), "'privacy' is not filled in"))
+        self.assertTrue(has(self.b(constraints="cheap and local"), "write it as hosting"))
+        self.assertTrue(has(self.b(constraints="hosting: none; cost: <..>; privacy: none; latency: none; irreversible: none"), "'cost' is not filled in"))
+        self.assertEqual(self.b(constraints="hosting: none; cost: none; privacy: none; latency: none; irreversible: none"), [])
+
+    def test_three_risks(self):
+        self.assertTrue(has(self.b(risks="1. stale index; 2. slow"), "the top 3"))
+        self.assertTrue(has(self.b(risks="it might be slow"), "the top 3"))
+
+    def test_appetite_has_time_and_cost(self):
+        self.assertTrue(has(self.b(appetite="2 days"), "write it as time"))
+        self.assertTrue(has(self.b(appetite="time: 2 days"), "'cost' is not filled in"))
+
+    def test_the_review_date_is_a_real_date(self):
+        self.assertTrue(has(self.b(review_date="next month"), "YYYY-MM-DD"))
+        self.assertTrue(has(self.b(review_date="2026-02-30"), "YYYY-MM-DD"))
+
+    def test_unknown_and_repeated_lines_are_refused(self):
+        self.assertTrue(has(refused(epic(brief=brief_section() + "\n- Mood: good")), "cannot read line"))
+        self.assertTrue(has(refused(epic(brief=brief_section() + "\n- Exclusions: more")), "more than once"))
+        self.assertTrue(has(refused(epic(brief=brief_section() + "\nsome prose")), "cannot read line"))
+
+    def test_the_template_brief_fails_the_check(self):
+        with open(os.path.join(HERE, "..", "templates", "epic.md")) as f:
+            self.assertTrue(has(priorart.check(f.read(), note())["refused"], "brief", "not filled in"))
+
+    def test_a_build_is_refused_when_the_brief_changed_after_g1(self):
+        from forgelib import common
+        tmp = tempfile.mkdtemp(prefix="brief-")
+        proj = os.path.join(tmp, "Forge", "p")
+        os.makedirs(proj)
+        cfg = {"vault": {"path": tmp, "forge_dir": "Forge"}}
+        self.assertEqual(common.vault_forge(cfg), os.path.join(tmp, "Forge"))
+        with open(os.path.join(proj, "Prior-art.md"), "w") as f:
+            f.write(note())
+        h = priorart.check(epic(), note())["hash"]
+        with open(os.path.join(proj, "Epic-notes.md"), "w") as f:
+            f.write(epic(extra_fm=f"prior_art_approved: {h}"))
+        self.assertIsNone(priorart.gate_epic(cfg, "p", "notes"))
+        with open(os.path.join(proj, "Epic-notes.md"), "w") as f:
+            f.write(epic(extra_fm=f"prior_art_approved: {h}", brief=brief_section(dict(BRIEF, Appetite="time: 2 weeks; cost: $50"))))
+        self.assertIn("changed since G1", priorart.gate_epic(cfg, "p", "notes"))
 
 
 class Cli(unittest.TestCase):
