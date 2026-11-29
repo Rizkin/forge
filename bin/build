@@ -18,10 +18,12 @@ Refuses a 4th fix round for a Task and any run before docs/forge/<task>.md is on
 Appends the Task note's `skills:` (at most 3, 6,000 words) to the prompt and prints one `skills:` line each to stderr (forgelib/skills.py);
 a skill that is unknown or fails its hash check refuses the run. Ad-hoc runs get none.
 Tier 4 (glm-4.5-air on the Tier 2 route) runs only under bin/ralph.
+Every prompt carries the builder's decision rights (forgelib/rights.py). A reply with a `CHANGE REQUEST:` line exits 78, whatever the
+check says, and prints `HARD: change request from the builder: ...`: the change is past the commitment boundary, so the user decides.
 """
 import re, argparse, json, os, shlex, shutil, subprocess, sys, tomllib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, events, gates, ledger, obs, reap, skills
+from forgelib import common, events, gates, ledger, obs, reap, rights, skills
 from forgelib import watch as watchlib
 
 CFG = os.path.expanduser("~/.config/forge/config.toml")
@@ -410,6 +412,7 @@ def main():
     if not a.skills_done and not gates.adhoc(tproject, ttask):
         prompt = with_skills(prompt, a.worktree, tproject, ttask)
         passthru.append("--skills-done")  # a fallthrough re-exec gets the finished prompt; it must not add the block again
+    prompt = rights.with_rule(prompt)
     cfg = tomllib.load(open(CFG, "rb"))
     base = load_env()
     env = dict(os.environ)  # not secrets.env: each tier adds only the secret it needs
@@ -532,6 +535,16 @@ def main():
                        output=ledger.text_of(troute, out_text), outcome=outcome, reason=reason, **tele)
         except Exception as ex:
             common.log_error("build.record", ex)
+
+    def stop_on_change_request(text, out_text, close=None):
+        req = rights.request(text)
+        if not req:
+            return
+        record("fail", "change request: " + req, out_text)
+        if close:
+            close()
+        print(rights.STDERR + req, file=sys.stderr)
+        sys.exit(rights.EXIT)
     env.update(marker)
     if not a.dry:
         step_attrs = {"tier": a.tier, "attempt": attempt, "forge.run_id": RUN, **({"fix_round": attempt} if tphase == "fix" else {})}
@@ -568,6 +581,7 @@ def main():
         if bad:
             record("fail", "sandbox/scope check: " + "; ".join(bad), r.stdout)
             sys.exit("FAIL sandbox/scope check: " + "; ".join(bad))
+        stop_on_change_request(ledger.text_of("cli:cmd", r.stdout), r.stdout)
         text = re.sub(r"\x1b\[[0-9;]*m", "", ledger.text_of("cli:cmd", r.stdout) + r.stderr)
         if r.returncode and INFRA.search(text) and not a.tool:
             record("fallthrough", "command-code infra: " + (INFRA.search(text).group(0)), r.stdout)
@@ -604,6 +618,8 @@ def main():
             record("error", f"opencode infra: {why}", "".join(raw))
             obs_call_end(seg, troute, tmodel, rc, why, "".join(raw), "error")
             sys.exit(75)
+        stop_on_change_request(ledger.text_of(troute, "".join(raw)), "".join(raw),
+                               lambda: obs_call_end(seg, troute, tmodel, rc, None, "".join(raw), "fail"))
         kind, reason, code = settle(rc, {}, run_check(a.check, wt) if a.check else None)
         obs_call_end(seg, troute, tmodel, rc, None, "".join(raw), "pass" if kind == "pass" else "fail")
         record(kind, reason, "".join(raw))
@@ -620,6 +636,8 @@ def main():
             obs_call_end(seg, troute, tmodel, rc, why, "".join(raw), "error")
             sys.exit(75)
         res = claude_result(raw)
+        stop_on_change_request(ledger.text_of(troute, "".join(raw)), "".join(raw),
+                               lambda: obs_call_end(seg, troute, tmodel, rc, None, "".join(raw), "fail", res))
         kind, reason, code = settle(rc, res, run_check(a.check, wt) if a.check else None)
         if kind != "resume":
             record(kind, reason, "".join(raw))

@@ -58,6 +58,9 @@ def tools(d):
         print("builder_family: fakefam", file=sys.stderr)
         exits = open(D + "/build.exits").read().split() if os.path.exists(D + "/build.exits") else []
         code = int(exits[min(n - 1, len(exits) - 1)]) if exits else 0
+        if os.path.exists(D + "/build.request"):
+            print("HARD: change request from the builder: " + open(D + "/build.request").read().strip(), file=sys.stderr)
+            sys.exit(78)
         if code:
             sys.exit(code)
         if phase == "fix" and os.path.exists(D + "/build.refuse.fix"):
@@ -657,6 +660,35 @@ class FixCap(Case):
         rn.save()
         rn.run()
         self.assertEqual(st.stage, "Stopped")
+
+
+class ChangeRequest(Case):
+    """C11: a builder that needs a change past the G2 commitment boundary holds the Task for the user: no fix round, no review."""
+
+    def test_a_change_request_is_a_hard_stop_naming_the_request(self):
+        put(self.d, "build.request", "the report needs a new column, which changes acceptance example E2")
+        self.run_()
+        self.assertEqual(self.st.stage, "AwaitingGate")
+        self.assertEqual((self.st.gate["gate"], self.st.gate["node"]), ("hard_stop", "build"))
+        self.assertIn("new column, which changes acceptance example E2", self.st.gate["summary"])
+        self.assertEqual(self.fm()["status"], "blocked")
+        self.assertIn("change request", self.fm()["blocked_reason"])
+        self.assertEqual([a[a.index("--phase") + 1] for a in lines(self.d, "build.argv")], ["build"])
+        self.assertNotIn("review", self.ids())
+
+    def test_legacy_runs_stop_on_a_change_request(self):
+        d, st, rd = tr.make()
+        rn = runner.Runner(st, rd, tr.fakes(d))
+        cr = fake(d, "cr.py", """
+            print("builder_family: fakefam", file=sys.stderr)
+            print("HARD: change request from the builder: drop the --sep flag", file=sys.stderr)
+            sys.exit(78)
+        """)
+        rn.tools.build = [sys.executable, cr]
+        rn.save()
+        rn.run()
+        self.assertEqual(st.stage, "Stopped")
+        self.assertIn("drop the --sep flag", st.stop_reason)
 
 
 class EmptyDiff(Case):

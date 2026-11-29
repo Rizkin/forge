@@ -6,11 +6,12 @@ usage: ralph --worktree DIR (--prompt TEXT | --prompt-file FILE) --check CMD [--
 Up to 3 fresh `bin/build --tier 4` iterations (stopping early once CMD exits 0), then the judge says PASS or FAIL.
 FAIL: a second loop of 3 with the judge's learnings. FAIL again: `bin/build --tier 2` with every learning.
 The whole chain is one builder attempt (one fix round). Progress and learnings live in <worktree>/.forge-ralph/ (git-excluded).
-Exit 0 = passed (Tier 4 or the Tier 2 takeover); 75 = infra (quota, auth) on the builder or judge route.
+Exit 0 = passed (Tier 4 or the Tier 2 takeover); 75 = infra (quota, auth) on the builder or judge route; 78 = the builder sent a
+change request (forgelib/rights.py), so no more iterations and no Tier 2.
 """
 import argparse, os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, events, gates, ledger, obs, ralph, reap
+from forgelib import common, events, gates, ledger, obs, ralph, reap, rights
 
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build")
 OBS = {"step": None, "loop": None, "iter": None, "judge": None, "project": None, "task": None, "run": None, "done": False, "loops": 0, "in_loop": 0,
@@ -89,8 +90,12 @@ def main():
         OBS["in_loop"] += 1
         OBS["iters"] += 1
         OBS["iter"] = events.start("ralph.iteration", project, task, {"loop": OBS["loops"], "iteration": OBS["in_loop"]}, parent=OBS["loop"])
-        if run_build(4, brief + note, dict(os.environ, FORGE_RALPH="1", **OBS["iter"].env())) == 75:
+        code = run_build(4, brief + note, dict(os.environ, FORGE_RALPH="1", **OBS["iter"].env()))
+        if code == 75:
             sys.exit("tier4 infra failure (Z.ai quota or auth); Tier 2 shares that login, so not escalating")
+        if code == rights.EXIT:
+            ledger.event(phase, "ralph", "fail", "change request from the builder; not iterating or escalating", project=project, task=task)
+            sys.exit(rights.EXIT)
         if not gates.doc_intact(wt, project, task):
             ledger.event(phase, "ralph", "fail", f"builder removed {doc}", project=project, task=task)
             sys.exit(f"FAIL: the builder removed or moved {doc}. Restore it from the pushed branch "

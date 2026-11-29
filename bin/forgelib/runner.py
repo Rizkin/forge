@@ -16,7 +16,7 @@ Stages: a node id, or Ready / Stopped (end), Paused / AwaitingGate (held; `held_
 import contextlib, fcntl, json, os, re, shlex, signal, subprocess, time
 from dataclasses import asdict, dataclass, field
 
-from . import common, events, findings, ledger, obs, orchestration, reap, tasknote
+from . import common, events, findings, ledger, obs, orchestration, reap, rights, tasknote
 from .runner_nodes import NodesMixin
 
 BIN = os.path.join(common.FORGE, "bin")
@@ -25,7 +25,7 @@ HELD = ("Paused", "AwaitingGate")
 LEGACY = [{"id": n, "kind": n} for n in ("Preflight", "Build", "Check", "Review", "Fix", "Verify")]
 NODE_OUTCOME = {"skipped_green": "skipped", "clean": "pass", "PASS": "pass", "PASS+NOTES": "pass", "FAIL": "fail", "fix_required": "fail",
                 "fix_required_at_cap": "fail", "green": "pass", "red": "pass"}
-BUILD_EXIT = {0: "pass", 1: "fail", 75: "infra", 76: "incomplete", 124: "timeout"}
+BUILD_EXIT = {0: "pass", 1: "fail", 75: "infra", 76: "incomplete", rights.EXIT: "change_request", 124: "timeout"}
 # A check that cannot run is infrastructure, not a red test. Only the test tool itself missing counts: a missing module the
 # Task is about to write (ModuleNotFoundError: No module named 'calc') is a legitimate red.
 CHECK_BROKEN = re.compile(r"command not found|No module named '?pytest", re.I)
@@ -493,6 +493,9 @@ class Runner(NodesMixin):
             return self.stop("bin/build refused: fix-round cap")
         if r.code == 75:
             return self.stop("builder infrastructure failure (quota, auth or hung); see logs, then `bin/runner resume`")
+        if r.code == rights.EXIT:
+            req = rights.from_stderr(err) or "see the builder's log"
+            return self.hard_stop(f"change request from the builder (past the G2 commitment boundary): {req}")
         return st.build_outcome, "Check"
 
     # nodes: each returns (outcome, next). `next` is a node id, a node kind, "NEXT" (the following node), or Ready / Stopped / a held stage.

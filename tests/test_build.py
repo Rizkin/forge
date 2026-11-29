@@ -199,6 +199,8 @@ print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", 
 res = {"cut": {"subtype": "error_max_turns", "is_error": True, "result": None, "session_id": "sess-1", "num_turns": 3},
        "ok": {"subtype": "success", "is_error": False, "result": "done", "session_id": "sess-1", "num_turns": 2},
        "fail": {"subtype": "error_during_execution", "is_error": True, "result": "boom", "session_id": "sess-1", "num_turns": 1}}[step["result"]]
+if step.get("text"):
+    res["result"] = step["text"]
 print(json.dumps({"type": "result", "usage": {"input_tokens": 10, "output_tokens": 5}, **res}))
 sys.exit(step.get("rc", 0))
 '''
@@ -289,6 +291,30 @@ class TurnLimit(unittest.TestCase):
         self.assertIn("--max-turns 80", r.stdout)
         r, _, _ = self.run_build("T-r10", [{"result": "ok"}], "--max-turns", "3", tier=2, dry=True)
         self.assertIn("--max-turns 3 ", r.stdout)
+
+    def test_every_builder_prompt_carries_the_decision_rights(self):
+        from forgelib import rights
+        _, calls, _ = self.run_build("T-cr0", [{"result": "ok"}])
+        self.assertIn(rights.RULE, calls[0][calls[0].index("-p") + 1])
+
+    def test_a_change_request_stops_the_build_even_with_green_tests(self):
+        ask = "I built the summary.\n\nCHANGE REQUEST: the report needs a median column, which changes acceptance example E2"
+        r, calls, rows = self.run_build("T-cr1", [{"result": "ok", "text": ask, "touch": "done.txt"}], "--check", "test -f done.txt")
+        self.assertEqual(r.returncode, 78, r.stderr + r.stdout)
+        self.assertIn("HARD: change request from the builder: the report needs a median column", r.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([x["outcome"] for x in rows], ["fail"])
+        self.assertTrue(rows[0]["reason"].startswith("change request: the report needs a median column"))
+
+    def test_a_change_request_is_not_resumed_at_the_turn_limit(self):
+        r, calls, _ = self.run_build("T-cr2", [{"result": "cut", "rc": 1, "text": "**CHANGE REQUEST:** split this Task"}, {"result": "ok"}])
+        self.assertEqual(r.returncode, 78, r.stderr + r.stdout)
+        self.assertEqual(len(calls), 1)
+
+    def test_mentioning_change_requests_mid_line_is_not_one(self):
+        r, _, rows = self.run_build("T-cr3", [{"result": "ok", "text": "No CHANGE REQUEST: needed, all inside the boundary."}])
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual([x["outcome"] for x in rows], ["pass"])
 
     def test_builder_cannot_launch_another_agent_cli(self):
         """A builder that starts opencode, codex, kimi... runs outside the lane caps, the usage ledger and review."""

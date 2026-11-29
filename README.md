@@ -22,6 +22,20 @@ Symlinks: `~/.claude/skills/forge-setup` → `forge/commands/forge-setup`, and l
 ## Models
 Judgment: Opus. Status and vault writes: Haiku subagents. Build tiers: 1 Sonnet via `claude -p` (subscription login), 2 GLM through a separate Claude Code process on Z.ai, 3 opencode (Go) → Command Code (bubblewrap-sandboxed `--yolo`) → GLM. Reviewers: families other than the session's and the builder's, N=3 by default (`bin/review`). Details: `reference/tiers.md`.
 
+## Roles and decision rights
+| Role | In forge | Model | Owns | May change |
+|---|---|---|---|---|
+| Product owner | you | human | outcome, appetite, G1/G2/G3 calls | anything |
+| Analyst | Shape and Specify (`stages/1-shape.md`, `2-specify.md`) | Opus | brief, Stories, acceptance examples (drafts) | drafts before G2 |
+| Architect | Specify design, ADRs | Opus | design, schemas, public API (drafts) | drafts before G2 |
+| Tech lead | the main session (or `bin/runner`) | Opus | slicing, tiers, routing, SOFT calls | Task notes and plans inside the approved spec |
+| Builder | `bin/build` tiers 1-3, `bin/ralph` tier 4 | Sonnet, GLM, opencode, Command Code | the implementation | implementation only; anything else is a `CHANGE REQUEST:` |
+| QA / verifier | `bin/review`, the verifier | other families; `roles.judgment` | findings, PASS/FAIL | nothing |
+| Release | Stage 6 | Opus | the release plan | nothing irreversible without G3 |
+| Security | `bin/review` (security holes are blockers), the secrets scan | other families | findings | nothing |
+
+After G2, a change to user-visible behaviour, an acceptance example, a data schema or public API, the hosting tier or cost, or the appetite goes back to the product owner. The builder's prompt says so (`bin/forgelib/rights.py`). A builder reply that ends with `CHANGE REQUEST: ...` stops `bin/build` with exit 78, even if the tests pass. `bin/ralph` does not iterate or escalate on 78, and `bin/runner` makes it a hard stop with the Task blocked.
+
 ## Task runner (opt-in)
 `bin/runner run --worktree DIR --project P --task T --brief FILE --check CMD --tier N` walks one Task through build, check, review, fix and verify with scripts instead of a session: `bin/build`, the check, `bin/review` (a delta re-review after each fix), `bin/build --phase fix`, then `claude -p` with tools off as verifier (`roles.judgment`, or `--verify haiku|none`). Exit codes and parsed JSON pick the next step; no model does. State is saved at every step in `~/.local/state/forge/runner/<project>/<task>/state.json`, so a runner killed mid-step (`kill -9`) resumes there with `bin/runner resume --project P --task T`, after killing the subprocess it left behind. The check must be able to run before any builder spend (a missing test tool is a stop, not a fix round). One runner per Task (a lock). `Ready` means the branch passed; the PR, CI, merge and Task note stay with stages 5 and 6, and stages 4 and 5 do not call it yet. Spans go to `trace.jsonl` beside the state (node names, exit codes, seconds; no content). Stdlib only: `bin/forgelib/runner.py`, tests in `tests/test_runner.py`.
 
