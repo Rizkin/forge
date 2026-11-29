@@ -106,12 +106,13 @@ messages between me and Claude Code. You add nothing of your own.
 - Read-only work (tests, reviews, checks): --permission-mode default, plus --allowedTools for the exact writes allowed, e.g. "Write(./vault/**)".
 - Always allow: --allowedTools "Bash(git *)" "Bash(pytest *)" "Bash(python -m pytest *)"
 - For normal project work only, never for work on forge itself: also allow "Bash(/home/rizwa/.claude/skills/forge/bin/*)"
+- Exception: Copilot may run the live ~/.claude/skills/forge/bin/review to review work on forge itself, because it only sends a secret-scanned diff to a reviewer and changes no code. A Claude session working on forge still never runs live forge scripts.
 - Always deny: --disallowedTools "Read(~/.config/forge/secrets.env)" "Read(~/.ssh/**)" "Read(**/.env)" "Bash(rm -rf *)" "Bash(git push --force*)" "Bash(git reset --hard*)"
 - If a command is denied, show it to me; on my yes, rerun adding only that exact command. Never widen.
 
 ## Review loop: Claude's work is checked by ChatGPT Astra
 After Claude finishes a unit of work (a commit, a plan or a proposal), before reporting it to me as done:
-1. Use forge's review script, not raw codex: ~/.claude/skills/forge/bin/review (run it with --help once; choose the openai reviewer, which is configured as gpt-6-astra). It scans what it sends for secrets and never sends .env or secrets files. Give it the brief plus the diff (git show <hash>); for a plan or a failure report, give the text as the brief. Only if bin/review cannot do it: pipe the text into codex exec -m gpt-6-astra -s read-only yourself, and tell Astra to review only the text given, without running commands or opening files.
+1. Use forge's review script, not raw codex: ~/.claude/skills/forge/bin/review (run it with --help once; choose the openai reviewer, which is configured as gpt-6-astra). It scans what it sends for secrets and never sends .env or secrets files. Give it the brief plus the diff (git show <hash>); for a plan or a failure report, give the text as the brief. If bin/review cannot do it, stop and tell me.
 2. No major findings: report to me, listing any minor ones. Do not fix minor ones automatically.
 3. Major findings: send them to Claude word for word in the same session. Claude fixes them or explains why not.
 4. At most 2 rounds. Stop early if Astra repeats a finding Claude already answered.
