@@ -1,0 +1,203 @@
+import os, subprocess, sys, tempfile, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BIN = os.path.join(HERE, "..", "bin")
+sys.path.insert(0, BIN)
+from forgelib import priorart  # noqa: E402
+
+GH, NPM, SAAS = "https://github.com/acme/notes", "https://www.npmjs.com/package/notes", "https://notes.example.com"
+
+
+def epic(caps='["note storage"]', skill="false", rows=None, extra_fm="", extra_body=""):
+    rows = rows if rows is not None else [f"| note storage | reuse | {GH} | maintained, MIT, does all we need |"]
+    fm = "\n".join(l for l in ["type: epic", f"capabilities: {caps}" if caps else "", f"skill_work: {skill}" if skill else "", extra_fm] if l)
+    section = "\n".join(["## Prior art", "Searches: [[Prior-art]]", "| Capability | Decision | Evidence | Why |", "|---|---|---|---|", *rows])
+    return f"---\n{fm}\n---\n# Epic: notes\n\n## Problem\nx\n\n{section}\n\n## Out of scope\n{extra_body}\n"
+
+
+def note(cap="note storage", lines=None):
+    lines = lines if lines is not None else [f"- github | query: notes app | {GH}", f"- registry | query: notes | {NPM}", f"- saas | query: hosted notes | {SAAS}"]
+    return "\n".join([f"## {cap}", *lines]) + "\n"
+
+
+def refused(e, n=None):
+    return priorart.check(e, note() if n is None else n)["refused"]
+
+
+def has(rs, *words):
+    return any(all(w in r for w in words) for r in rs)
+
+
+class Complete(unittest.TestCase):
+    def test_a_complete_decision_passes(self):
+        self.assertEqual(refused(epic()), [])
+
+    def test_no_results_with_recorded_queries_supports_build(self):
+        n = note(lines=["- github | query: notes app | no results", "- registry | query: notes | no results", "- saas | query: notes | no results"])
+        self.assertEqual(refused(epic(rows=["| note storage | build | no results | nothing exists |"]), n), [])
+
+    def test_skill_work_also_needs_a_skills_search(self):
+        self.assertTrue(has(refused(epic(skill="true")), "no skills search"))
+        n = note(lines=[f"- github | query: q | {GH}", f"- registry | query: q | {NPM}", f"- saas | query: q | {SAAS}", "- skills | query: q | no results"])
+        self.assertEqual(refused(epic(skill="true"), n), [])
+
+    def test_capability_names_match_case_insensitively(self):
+        self.assertEqual(refused(epic(caps='["Note Storage"]')), [])
+
+
+class Refused(unittest.TestCase):
+    def test_no_section(self):
+        self.assertTrue(has(refused("---\ncapabilities: [a]\nskill_work: false\n---\n# Epic\n"), "no '## Prior art' section"))
+
+    def test_no_declared_capabilities(self):
+        self.assertTrue(has(refused(epic(caps="")), "needs capabilities"))
+        self.assertTrue(has(refused(epic(caps="[]")), "needs capabilities"))
+
+    def test_skill_work_must_be_stated(self):
+        self.assertTrue(has(refused(epic(skill="")), "skill_work"))
+
+    def test_a_declared_capability_without_a_row(self):
+        self.assertTrue(has(refused(epic(caps='["note storage", "sync"]')), "'sync' has no prior-art row"))
+
+    def test_a_row_for_an_undeclared_capability(self):
+        rows = [f"| note storage | reuse | {GH} | ok |", f"| sync | build | {GH} | ok |"]
+        self.assertTrue(has(refused(epic(rows=rows)), "'sync' is not a declared capability"))
+
+    def test_a_bad_decision(self):
+        self.assertTrue(has(refused(epic(rows=[f"| note storage | maybe | {GH} | ok |"])), "build, buy, adapt or reuse"))
+
+    def test_no_reason(self):
+        self.assertTrue(has(refused(epic(rows=[f"| note storage | reuse | {GH} |  |"])), "no reason"))
+
+    def test_evidence_without_links(self):
+        self.assertTrue(has(refused(epic(rows=["| note storage | reuse | the acme one | ok |"])), "links or 'no results'"))
+
+    def test_a_link_not_in_the_recorded_searches(self):
+        self.assertTrue(has(refused(epic(rows=["| note storage | reuse | https://invented.example/x | ok |"])), "not in the recorded searches"))
+
+    def test_no_results_when_the_searches_found_links(self):
+        self.assertTrue(has(refused(epic(rows=["| note storage | build | no results | ok |"])), "found links"))
+
+    def test_no_results_cannot_back_reuse(self):
+        n = note(lines=["- github | query: q | no results", "- registry | query: q | no results", "- saas | query: q | no results"])
+        self.assertTrue(has(refused(epic(rows=["| note storage | reuse | no results | ok |"]), n), "can only be build"))
+
+    def test_a_missing_source_category(self):
+        self.assertTrue(has(refused(epic(), note(lines=[f"- github | query: q | {GH}", f"- registry | query: q | {NPM}"])), "no saas search"))
+
+    def test_no_prior_art_note(self):
+        self.assertTrue(has(priorart.check(epic(), None)["refused"], "no Prior-art note"))
+
+    def test_an_unreadable_search_line(self):
+        self.assertTrue(has(refused(epic(), note(lines=[f"- github | query: q | {GH}", "github: looked around"])), "cannot read search line"))
+
+    def test_a_result_that_is_not_links_or_a_status(self):
+        self.assertTrue(has(refused(epic(), note(lines=["- github | query: q | found a few"])), "must be links"))
+
+    def test_no_link_to_the_note(self):
+        e = epic().replace("Searches: [[Prior-art]]\n", "")
+        self.assertTrue(has(refused(e), "must link [[Prior-art]]"))
+
+    def test_section_over_ten_lines(self):
+        rows = [f"| note storage | reuse | {GH} | ok |"] + [f"| c{i} | build | no results | x |" for i in range(7)]
+        self.assertTrue(has(refused(epic(rows=rows)), "the cap is 10"))
+
+    def test_epic_over_forty_lines(self):
+        self.assertTrue(has(refused(epic(extra_body="x\n" * 40)), "the cap is 40"))
+
+    def test_a_duplicate_row(self):
+        rows = [f"| note storage | reuse | {GH} | ok |"] * 2
+        self.assertTrue(has(refused(epic(rows=rows)), "more than one prior-art row"))
+
+    def test_a_row_with_the_wrong_cell_count(self):
+        self.assertTrue(has(refused(epic(rows=[f"| note storage | reuse | {GH} |"])), "needs 4 cells"))
+
+
+class FailedSearches(unittest.TestCase):
+    FAILED = note(lines=["- github | query: q | failed: offline", f"- registry | query: q | {NPM}", f"- saas | query: q | {SAAS}"])
+
+    def test_a_source_whose_searches_all_failed_blocks(self):
+        r = priorart.check(epic(rows=[f"| note storage | reuse | {NPM} | ok |"]), self.FAILED)
+        self.assertTrue(has(r["refused"], "every github search failed", "waives it at G1"))
+
+    def test_the_user_s_waiver_lets_it_pass_and_is_reported(self):
+        e = epic(rows=[f"| note storage | reuse | {NPM} | ok |"], extra_fm='prior_art_waiver: "2026-11-30 user: offline, go ahead"')
+        r = priorart.check(e, self.FAILED)
+        self.assertEqual(r["refused"], [])
+        self.assertTrue(has(r["waived"], "every github search failed", "offline, go ahead"))
+
+    def test_a_retry_that_ran_clears_it(self):
+        n = self.FAILED.replace("failed: offline", "failed: offline\n- github | query: q | no results")
+        self.assertEqual(refused(epic(rows=[f"| note storage | reuse | {NPM} | ok |"]), n), [])
+
+    def test_a_waiver_does_not_cover_a_search_never_run(self):
+        e = epic(extra_fm='prior_art_waiver: "user ok"')
+        self.assertTrue(has(refused(e, note(lines=[f"- github | query: q | {GH}"])), "no registry search"))
+
+
+class Hash(unittest.TestCase):
+    def test_edits_to_the_decision_the_note_or_the_waiver_change_the_hash(self):
+        base = priorart.check(epic(), note())["hash"]
+        self.assertNotEqual(base, priorart.check(epic(rows=[f"| note storage | adapt | {GH} | fork it |"]), note())["hash"])
+        self.assertNotEqual(base, priorart.check(epic(), note() + f"- github | query: more | {GH}\n")["hash"])
+        self.assertNotEqual(base, priorart.check(epic(extra_fm='prior_art_waiver: "x"'), note())["hash"])
+
+    def test_the_approval_field_and_other_sections_do_not(self):
+        base = priorart.check(epic(), note())["hash"]
+        self.assertEqual(base, priorart.check(epic(extra_fm="prior_art_approved: abc", extra_body="more"), note())["hash"])
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="priorart-")
+        self.proj = os.path.join(self.tmp, "vault", "Forge", "p")
+        os.makedirs(self.proj)
+        self.cfg = os.path.join(self.tmp, "config.toml")
+        with open(self.cfg, "w") as f:
+            f.write(f'[vault]\npath = "{os.path.join(self.tmp, "vault")}"\n')
+
+    def write(self, name, text):
+        with open(os.path.join(self.proj, name), "w") as f:
+            f.write(text)
+
+    def run_check(self, *extra):
+        env = dict(os.environ, FORGE_CONFIG=self.cfg)
+        return subprocess.run([sys.executable, os.path.join(BIN, "priorart"), "check", "--project", "p", "--epic", "notes", *extra],
+                              capture_output=True, text=True, env=env)
+
+    def test_complete_prior_art_exits_0_with_the_hash(self):
+        self.write("Epic-notes.md", epic())
+        self.write("Prior-art.md", note())
+        r = self.run_check()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("hash: " + priorart.check(epic(), note())["hash"], r.stdout)
+
+    def test_missing_epic_or_refusal_exits_1(self):
+        self.assertEqual(self.run_check().returncode, 1)
+        self.write("Epic-notes.md", epic())
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("G1 cannot pass", r.stdout)
+
+    def test_approved_needs_the_matching_hash(self):
+        self.write("Prior-art.md", note())
+        self.write("Epic-notes.md", epic())
+        self.assertIn("G1 has not approved", self.run_check("--approved").stdout)
+        h = priorart.check(epic(), note())["hash"]
+        self.write("Epic-notes.md", epic(extra_fm=f"prior_art_approved: {h}"))
+        self.assertEqual(self.run_check("--approved").returncode, 0)
+        self.write("Prior-art.md", note() + f"- saas | query: later | {SAAS}\n")
+        r = self.run_check("--approved")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("changed since G1", r.stdout)
+
+    def test_unreadable_config_fails_closed(self):
+        env = dict(os.environ, FORGE_CONFIG=os.path.join(self.tmp, "missing.toml"))
+        r = subprocess.run([sys.executable, os.path.join(BIN, "priorart"), "check", "--project", "p", "--epic", "notes"],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("cannot run the check", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

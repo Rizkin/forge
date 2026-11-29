@@ -24,6 +24,12 @@ Judgment work runs on Opus. Fully interactive.
 
 Run domain grilling (`reference/grilling.md`) on whatever remains fuzzy. Glossary terms land in the repo's `GLOSSARY.md` as they resolve.
 
+## Prior art (build / buy / adapt / reuse)
+
+Before G1, list the major capabilities in the Epic frontmatter (`capabilities: [..]`, `skill_work: true|false`). For each, search GitHub, the package registries for the stack, and existing SaaS and APIs; for skill or agent work, also Claude Code skill packs and plugin registries. Use only search tools this session already has; never add one without asking. Record every query in `Forge/<project>/Prior-art.md` (`templates/prior-art.md`), one per project, failures included. Write the Epic's `## Prior art` section (<=10 lines, `templates/epic.md`): capability → build / buy / adapt / reuse → evidence links (only links the recorded searches returned, or `no results`) → why.
+
+Run `bin/priorart check --project <project> --epic <slug>`. G1 is not presented while it refuses, with one exception: a source whose searches all failed (offline, refused). Show that refusal at G1 and ask the user to waive it or wait for a retry. Only on the user's explicit waiver, record it as `prior_art_waiver: "<date> <their words>"` in the Epic frontmatter and run the check again.
+
 ## Output
 
-A shape brief (<=40 lines) in the vault: `Forge/<project>/Epic-<slug>.md` draft, with problem, wedge, premises, chosen scope mode, deferred list, top risks. Then **G1**: summarize in 8 lines, recommend go/no-go, wait.
+A shape brief (<=40 lines) in the vault: `Forge/<project>/Epic-<slug>.md` draft, with problem, wedge, premises, chosen scope mode, prior art, deferred list, top risks. Then **G1**: summarize in 8 lines, then show the `## Prior art` section as written and any `waived:` lines from the check, so the user judges the links; recommend go/no-go, wait. On go, set `prior_art_approved` in the Epic frontmatter to the `hash:` the check printed. Stage 2 starts only after `bin/priorart check --project <project> --epic <slug> --approved` exits 0; a refusal there means the prior art changed after G1, so present it at G1 again.

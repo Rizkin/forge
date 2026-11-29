@@ -12,7 +12,7 @@ Say what you want; the router `SKILL.md` picks:
 Stages: 1 Shape · 2 Specify & design · 3 De-risk · 4 Build in slices · 5 Integrate & validate · 6 Release/operate/learn.
 
 ## Gates
-- **HARD:** G1 go/no-go after Shape; G2 spec and tickets approved; G3 irreversible actions (deploy, data deletion, force-push, production writes).
+- **HARD:** G1 go/no-go after Shape, with a build / buy / adapt / reuse decision per capability that `bin/priorart check` accepts; G2 spec and tickets approved; G3 irreversible actions (deploy, data deletion, force-push, production writes).
 - **SOFT:** everything else; forge picks a default and flags it in the report. Bug fixes skip G2 unless a public contract changes.
 
 ## Commands
@@ -55,4 +55,4 @@ Only under `<vault>/Forge/` (fence). Task frontmatter is the single source of tr
 `/forge-sync` shallow-clones the three upstreams from GitHub, compares with `sources.lock.json`, and proposes condensed edits one at a time. Each applied edit is a commit in this repo. forge also proposes edits to itself from retros; you approve each.
 
 ## Layout
-`SKILL.md` router · `stages/` · `playbooks/` · `reference/` · `commands/` · `bin/` (`checks`, `telemetry`, `preflight`, `review`, `build`, `ci-gate`, `sync`, `forgelib/`, `watch-pr/` needs bun, `worktree-audit.sh`, `wizard-template.sh`) · `reference/prerequisites.toml` (check registry) · `templates/` · `sources.tsv` + `sources.lock.json` → `SOURCES.md`.
+`SKILL.md` router · `stages/` · `playbooks/` · `reference/` · `commands/` · `bin/` (`checks`, `priorart`, `telemetry`, `preflight`, `review`, `build`, `ci-gate`, `sync`, `forgelib/`, `watch-pr/` needs bun, `worktree-audit.sh`, `wizard-template.sh`) · `reference/prerequisites.toml` (check registry) · `templates/` · `sources.tsv` + `sources.lock.json` → `SOURCES.md`.

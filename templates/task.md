@@ -12,6 +12,7 @@ blocked_by: []
 readiness: 
 spec_path: 
 expected_files: 
+new_capability: 
 budget: placeholder, not enforced
 roles: []
 skills: []
