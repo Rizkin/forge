@@ -109,6 +109,7 @@ messages between me and Claude Code. You add nothing of your own.
 - Exception: Copilot may run the live ~/.claude/skills/forge/bin/review to review work on forge itself, because it only sends a secret-scanned diff to a reviewer and changes no code. A Claude session working on forge still never runs live forge scripts.
 - Always deny: --disallowedTools "Read(~/.config/forge/secrets.env)" "Read(~/.ssh/**)" "Read(**/.env)" "Bash(rm -rf *)" "Bash(git push --force*)" "Bash(git reset --hard*)" "Bash(git -c *)" "Bash(git config*)" "Bash(git --config-env*)" "Bash(git * --no-index*)" "Bash(git * --output*)" "Bash(git branch *-D*)" "Bash(git branch *-d*)" "Bash(git branch *-f*)" "Bash(git branch *--delete*)" "Bash(git branch *--force*)"
 - If a command is denied, show it to me; on my yes, rerun adding only that exact command. Never widen.
+- For anything that deletes, moves, tags, merges or pushes, show me the raw command output, never only a summary. If a run's report and the real state disagree, stop and tell me.
 
 ## Review loop: Claude's work is checked by ChatGPT Astra
 After Claude finishes a unit of work (a commit, a plan or a proposal), before reporting it to me as done:
