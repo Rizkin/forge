@@ -17,8 +17,7 @@ os.environ["TMPDIR"] = RUN
 tempfile.tempdir = RUN
 atexit.register(shutil.rmtree, RUN, ignore_errors=True)
 
-# Tests never use the live config or state: both point into this run's folder before any test module imports forgelib.
-# A fresh `refreshed_at` keeps `telemetry start` from trying a price refresh. Tests that set their own FORGE_CONFIG still override this.
+# A fresh refreshed_at stops `telemetry start` from trying a price refresh.
 LIVE_CFG = os.path.expanduser("~/.config/forge/config.toml")
 os.makedirs(os.path.join(RUN, "config"), exist_ok=True)
 TEST_CFG = os.path.join(RUN, "config", "config.toml")
@@ -31,7 +30,6 @@ os.environ["FORGE_STATE_DIR"] = os.path.join(RUN, "state")
 
 
 def _live_fingerprint():
-    """(size, mtime_ns, sha256) of the live config, or None if absent. The content is hashed, never printed."""
     try:
         st = os.stat(LIVE_CFG)
         with open(LIVE_CFG, "rb") as fh:
