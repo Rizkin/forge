@@ -12,7 +12,7 @@ One Task per session. Start cold from the Task note (`reference/vault.md`).
 
 ## Builder brief (include verbatim)
 
-- Task note contents, glossary and ADR pointers, the confirmed test seam.
+- Task note contents, glossary and ADR pointers, the confirmed test seam, and the Story example ids this Task proves. The builder cannot alter the acceptance examples.
 - TDD (Matt's): red before green, one seam, one test, one minimal implementation per cycle, vertical slices, never all tests first. Tests verify behavior through public interfaces; expected values come from independent literals; mock only at system boundaries (see `reference/tdd-rules.md`). Bug regressions: pstack's rule in `playbooks/bugfix.md`.
 - Comments: `reference/comments.md`.
 - Throughput check before starting: blocking first steps, independent workstreams, shared mutable state, smallest safe decomposition.

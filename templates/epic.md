@@ -12,7 +12,7 @@ updated: DATE
 1. As a ..., I want ..., so that ...
 ## Implementation decisions
 (no file paths or code, except prototype-derived snippets)
-## Testing decisions
+## Testing decisions (internal)
 Seams, what makes a good test, prior art.
 ## Out of scope
 ## Deferred
