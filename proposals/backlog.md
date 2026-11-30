@@ -34,6 +34,9 @@
 ## Overnight allow rules (PO 2026-11-30)
 - The overnight allow rule FORGE_CONFIG=/home/rizwa/scratch/* had a * in a variable's value; use exact values next time.
 
+## C12 pinned-copy guard: Astra round-1 major (deferred, pending PO confirmation 2026-11-30)
+- `bin/forgelib/checks.py`: `live-forge-pinned` compares `git rev-parse forge-stable` with the HEAD commit hash, but an annotated tag makes rev-parse return the tag object's hash, so a clean checkout at the pinned commit reports false drift forever. Deferred as SMALL, pending PO confirmation: the check's own fix text says to create a lightweight tag, the check is optional-level and fails closed. Fix when confirmed: resolve `refs/tags/forge-stable^{commit}` and add a test with an annotated tag.
+
 ## bin/review
 - `--base` defaults to `main`, but this repo's main branch is `master`.
 - It reviews only `git diff BASE...HEAD`; it cannot review plain text (a pasted diff or a document) without a diff.
