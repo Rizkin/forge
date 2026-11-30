@@ -499,7 +499,7 @@ class Runner(NodesMixin):
         mt, tool = self.agent_cfg() if st.orch else (None, None)
         argv = [*self.tools.build, "--tier", str(tier or st.tier), "--worktree", st.worktree, "--prompt-file", prompt_file,
                 "--check", st.check, "--project", st.project, "--task", st.task, "--phase", phase]
-        changed = changed or (st.pending_changed if phase == "fix" else None) or self.take_changed()
+        changed = changed or self.take_changed() or (st.pending_changed if phase == "fix" else None)  # a scheduler statement is newer than the round's
         for flag, val in (("--changed", changed), ("--tool", st.tool or tool), ("--model", st.model), ("--scope", st.scope),
                           ("--max-turns", max_turns or st.max_turns or mt)):
             if val:
