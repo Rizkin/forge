@@ -298,7 +298,7 @@ def c_live_forge_pinned(ctx):
     live = common.LIVE_FORGE
     if not os.path.exists(os.path.join(live, ".git")):
         return R("fail", f"{live} is not a git clone", "install the live forge as a clone, or point FORGE_LIVE at it")
-    rc, tag, _ = common.sh(["git", "-C", live, "rev-parse", "forge-stable"], timeout=5)
+    rc, tag, _ = common.sh(["git", "-C", live, "rev-parse", "forge-stable^{commit}"], timeout=5)
     if rc != 0:
         return R("fail", "the forge-stable tag is missing", "pin the live copy: git -C <live forge> tag forge-stable <known-good commit> (tag creation pending PO confirmation)")
     rc, head, _ = common.sh(["git", "-C", live, "rev-parse", "HEAD"], timeout=5)

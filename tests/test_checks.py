@@ -224,6 +224,11 @@ class LiveForgePinned(unittest.TestCase):
         self.assertEqual(r["result"], "pass")
         self.assertIn("forge-stable", r["detail"])
 
+    def test_an_annotated_forge_stable_tag_peels_to_its_commit(self):
+        d = self.live(lambda d, g: g("-c", "user.name=t", "-c", "user.email=t@t", "tag", "-a", "-m", "pin", "forge-stable"))
+        r = self.result(d)
+        self.assertEqual(r["result"], "pass", r)
+
     def test_drift_from_the_tag_fails(self):
         def drift(d, g):
             g("tag", "forge-stable")
