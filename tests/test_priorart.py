@@ -260,9 +260,14 @@ class Brief(unittest.TestCase):
         self.assertTrue(has(self.b(constraints="hosting: none; cost: <..>; privacy: none; latency: none; irreversible: none"), "'cost' is not filled in"))
         self.assertEqual(self.b(constraints="hosting: none; cost: none; privacy: none; latency: none; irreversible: none"), [])
 
-    def test_three_risks(self):
-        self.assertTrue(has(self.b(risks="1. stale index; 2. slow"), "the top 3"))
-        self.assertTrue(has(self.b(risks="it might be slow"), "the top 3"))
+    def test_one_to_three_risks(self):
+        self.assertEqual(self.b(risks="1. the index goes stale"), [])
+        self.assertEqual(self.b(risks="1. the index goes stale; 2. big vaults are slow"), [])
+        self.assertEqual(self.b(risks="1. the index goes stale; 2. big vaults are slow; 3. odd encodings"), [])
+        self.assertTrue(has(self.b(risks="it might be slow"), "1 to 3"))
+        self.assertTrue(has(self.b(risks="1. stale; 2. slow; 3. odd; 4. nasty"), "1 to 3"))
+        self.assertTrue(has(self.b(risks="1. stale; 3. odd"), "1 to 3"))
+        self.assertTrue(has(self.b(risks="1. <..>; 2. <..>"), "1 to 3"))
 
     def test_appetite_has_time_and_cost(self):
         self.assertTrue(has(self.b(appetite="2 days"), "write it as time"))

@@ -12,7 +12,6 @@
 
 ## C8 brief: review minors (Opus review of e61070a, 2026-11-30)
 - `bin/forgelib/brief.py`: only a value that is wholly `<...>` counts as unfilled. A partly edited value (`free <tier>`) or filler (`TBD`, `..`, `1. none; 2. none; 3. none`) passes.
-- `bin/forgelib/brief.py`: the third risk group takes everything after `3.`, so five risks pass as three.
 - `bin/forgelib/brief.py`: the one-sentence rule refuses an outcome with an abbreviation (`e.g. by tag`, `Mr. Smith`).
 - `bin/forgelib/brief.py`: a `;` inside a constraint value (`privacy: local only; no telemetry`) is refused, and the message does not say the `;` is the cause.
 - `bin/forgelib/priorart.py`: the brief joins the G1 hash, so any Epic approved under C7 needs a Brief and a new G1. C7 is not shipped, so no live Epic is affected, but the refusal still says "prior art changed" when the brief changed.

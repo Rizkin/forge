@@ -8,7 +8,7 @@ The Epic's `## Brief` section holds exactly these lines, in any order, each fill
     - Success measure: <what we would see>
     - Constraints: hosting: <..>; cost: <..>; privacy: <..>; latency: <..>; irreversible: <..>
     - Exclusions: <..>
-    - Risks: 1. <..>; 2. <..>; 3. <..>
+    - Risks: 1 to 3, as 1. <..>; 2. <..>; 3. <..>
     - Appetite: time: <..>; cost: <..>
     - Review date: <YYYY-MM-DD>
 The prior-art decision is the Epic's `## Prior art` section, checked by priorart.check.
@@ -18,13 +18,24 @@ import datetime, re
 FIELDS = ("outcome", "user and trigger", "success measure", "constraints", "exclusions", "risks", "appetite", "review date")
 SUBFIELDS = {"constraints": ("hosting", "cost", "privacy", "latency", "irreversible"), "appetite": ("time", "cost")}
 LINE = re.compile(r"^- ([A-Za-z ]+?): *(.*)$")
-RISKS = re.compile(r"^1\. *(.+?); *2\. *(.+?); *3\. *(.+)$")
+RISK = re.compile(r"^(\d+)\. *(.+)$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _unfilled(v):
     v = v.strip()
     return not v or (v.startswith("<") and v.endswith(">"))
+
+
+def _risks(value, refused):
+    """The top risks, 1 to 3 of them, numbered 1. ..; 2. ..; 3. ..; 4 or more, a gap or an unnumbered risk refuses."""
+    parts = value.split(";")
+    ok = 1 <= len(parts) <= 3
+    for i, part in enumerate(parts, 1):
+        m = RISK.match(part.strip())
+        ok = ok and bool(m) and m.group(1) == str(i) and not _unfilled(m.group(2))
+    if not ok:
+        refused.append(f"brief 'risks': 1 to 3, as 1. ..; 2. ..; 3. .. (got: {value})")
 
 
 def _subfields(name, value, refused):
@@ -70,9 +81,7 @@ def check(sections):
         elif name == "outcome" and re.search(r"[.!?]\s+\S", value):
             refused.append("brief 'outcome': one sentence only")
         elif name == "risks":
-            m = RISKS.match(value)
-            if not m or any(_unfilled(r) for r in m.groups()):
-                refused.append(f"brief 'risks': the top 3, as 1. ..; 2. ..; 3. .. (got: {value})")
+            _risks(value, refused)
         elif name == "review date":
             if not review_date(value):
                 refused.append(f"brief 'review date': a real date as YYYY-MM-DD (got: {value})")
