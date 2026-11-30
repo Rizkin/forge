@@ -30,7 +30,8 @@ const recorded = p => {
   if (p.outcome_review === false) return true;
   const v = String(p.outcome ?? "").trim().toLowerCase();
   if (!VERDICTS.includes(v)) return false;
-  const on = String(p.reviewed_on ?? "").trim();
+  const raw = p.reviewed_on;
+  const on = String((raw && typeof raw.toISODate === "function" ? raw.toISODate() : raw) ?? "").trim();
   if (!DATE.test(on)) return false;
   const rd = dv.date(on);
   if (!rd || !(rd <= today)) return false;

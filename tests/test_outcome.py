@@ -177,7 +177,8 @@ class Board(unittest.TestCase):
 @unittest.skipUnless(NODE, "node is not installed")
 class BoardQuery(unittest.TestCase):
     """The acceptance example, executed: the template's own query text, run by node over a stub of the vault it queries, shows
-    'outcome review due' for the past-dated Epic and for no other."""
+    'outcome review due' for the past-dated Epic and for no other. The stub parses frontmatter the way real Dataview does: an
+    unquoted YYYY-MM-DD value reaches the query as a date object whose String() carries the time, toISODate() the plain date."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="outcome-js-")
@@ -200,6 +201,9 @@ class BoardQuery(unittest.TestCase):
             pages.append(p)
         stub = ("const fs = require('fs');\n"
                 "const notes = " + json.dumps(pages) + ";\n"
+                "const asDateTime = (v) => typeof v === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(v)\n"
+                "  ? { toISODate: () => v, toString: () => v + 'T00:00:00.000+00:00' } : v;\n"
+                "for (const n of notes) for (const k in n) n[k] = asDateTime(n[k]);\n"
                 "const dv = {\n"
                 "  pages: () => ({ where: (fn) => ({ values: notes.filter(fn) }) }),\n"
                 "  date: (s) => new Date(s === 'today' ? Date.now() : s + 'T00:00:00'),\n"
