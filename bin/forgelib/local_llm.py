@@ -178,10 +178,16 @@ def check_lessons(value, **ctx):
         return "empty"
     if len(lines) > 15:
         return "more than 15 lines"
+    if sum(len(l) for l in lines) > 1500:  # G-07 L04: the stored prompt asks for short bullets
+        return "too long"
     for line in lines:
         s = line.strip()
         if not s.startswith(("- ", "* ")):
             return "not a bullet"
+        if len(s) > 400:
+            return "bullet too long"
+        if "```" in s or s.startswith(("- +++", "- ---", "- @@", "- diff --git", "* +++", "* ---", "* @@", "* diff --git")) or "diff --git" in s:
+            return "code or patch text"
         if common.redact(s) != " ".join(s.split()):
             return "redact pass changes the text"
     return True
