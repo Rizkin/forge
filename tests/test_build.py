@@ -9,6 +9,13 @@ for k in ("FORGE_PROJECT", "FORGE_TASK", "FORGE_PHASE", "FORGE_RALPH"):
 sys.path.insert(0, BIN)
 from forgelib import common, ledger  # noqa: E402
 
+# bin/build's gates read the config and fail closed (forgelib/gates.py): like a real forge run, every build here has a vault.
+VAULT = os.path.join(TMP, "vault")
+os.makedirs(os.path.join(VAULT, "Forge"), exist_ok=True)
+VAULT_CFG = os.path.join(TMP, "vault-config.toml")
+with open(VAULT_CFG, "w") as f:
+    f.write(f'[vault]\npath = "{VAULT}"\nforge_dir = "Forge"\n')
+
 
 def git(cwd, *args):
     subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True)
@@ -34,7 +41,7 @@ def repo(doc_for=None):
 def build(wt, task, *extra, tier=2, env=None):
     return subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", str(tier), "--worktree", wt, "--prompt", "x",
                            "--dry", "--project", "bp", "--task", task, *extra],
-                          capture_output=True, text=True, env=env or dict(os.environ), timeout=90)
+                          capture_output=True, text=True, env=env or dict(os.environ, FORGE_CONFIG=VAULT_CFG), timeout=90)
 
 
 def fix_rounds(task, n):
@@ -120,7 +127,7 @@ class Tier4(unittest.TestCase):
 
     @unittest.skipUnless(common.load_secrets().get("ZAI_API_TOKEN"), "needs ZAI_API_TOKEN for the dry route")
     def test_tier4_route_is_air_with_its_window_caps(self):
-        r = build(repo("T-4r"), "T-4r", tier=4, env=dict(os.environ, FORGE_RALPH="1"))
+        r = build(repo("T-4r"), "T-4r", tier=4, env=dict(os.environ, FORGE_RALPH="1", FORGE_CONFIG=VAULT_CFG))
         self.assertEqual(r.returncode, 0, r.stderr)
         for s in ("ANTHROPIC_MODEL=glm-4.5-air", "CLAUDE_CODE_MAX_OUTPUT_TOKENS=32768", "CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072"):
             self.assertIn(s, r.stdout)
@@ -172,11 +179,16 @@ class WorkClass(unittest.TestCase):
         self.note("T-pr2", "work_class: production\n")
         self.assertNotIn("fix-round cap", self.fix("T-pr2", 1).stderr)
 
-    def test_an_unreadable_vault_behaves_as_production(self):
+    def test_an_unreadable_vault_still_caps_at_production_and_refuses_at_g1(self):
+        """work_class fails open to production when the vault cannot be read, but the G1 gate (C7) fails closed."""
         with open(self.config, "w") as f:
             f.write("[roles]\n")
-        self.assertNotIn("fix-round cap", self.fix("T-nv", 1).stderr)
-        self.assertIn("fix-round cap", self.fix("T-nv2", 3).stderr)
+        r = self.fix("T-nv", 1)
+        self.assertNotIn("fix-round cap", r.stderr)
+        self.assertIn("G1 prior art", r.stderr)  # the build no longer runs ungated
+        r = self.fix("T-nv2", 3)
+        self.assertIn("fix-round cap", r.stderr)  # the cap fires first: production, the fail-open default
+        self.assertIn("production", r.stderr)
 
     def test_max_fix_rounds(self):
         from forgelib import gates
@@ -216,7 +228,7 @@ class TurnLimit(unittest.TestCase):
             os.chmod(p, 0o755)
         with open(os.path.join(fake, "plan.json"), "w") as f:
             json.dump(plan, f)
-        env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, **(env_extra or {}))
+        env = dict(os.environ, FORGE_CONFIG=VAULT_CFG, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, **(env_extra or {}))
         wt = repo(task)
         r = subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", str(tier), "--worktree", wt, "--prompt", "do it",
                             "--project", "bp", "--task", task, *(["--dry"] if dry else []), *extra],

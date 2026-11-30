@@ -1,9 +1,10 @@
 import os, re, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "bin")
 sys.path.insert(0, BIN)
-from forgelib import priorart  # noqa: E402
+from forgelib import common, gates, priorart  # noqa: E402
 
 GH, NPM, SAAS = "https://github.com/acme/notes", "https://www.npmjs.com/package/notes", "https://notes.example.com"
 
@@ -304,6 +305,101 @@ class Brief(unittest.TestCase):
         self.assertIn("changed since G1", priorart.gate_epic(cfg, "p", "notes"))
 
 
+class EpicRefusal(unittest.TestCase):
+    """C7 hard blocker: gates.epic_refusal fails closed. A config or vault read error refuses the build, and so does a Task note that
+    cannot be found in a project that has an Epic which went through Shape (not `shape: skipped`, not `status: done`). Feature and
+    Bug entries skip Shape, so a project whose Epics all skipped Shape, are done, or do not exist is not refused for a missing note."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="epicrefusal-")
+        self.vault = os.path.join(self.tmp, "vault")
+        self.proj = os.path.join(self.vault, "Forge", "p")
+        os.makedirs(self.proj)
+        self.cfg_file = os.path.join(self.tmp, "config.toml")
+        self.write_cfg(self.vault)
+        patcher = mock.patch.object(common, "CFG", self.cfg_file)  # epic_refusal loads the config itself
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_cfg(self, vault):
+        with open(self.cfg_file, "w") as f:
+            f.write(f'[vault]\npath = "{vault}"\nforge_dir = "Forge"\n')
+
+    def write(self, name, text):
+        with open(os.path.join(self.proj, name), "w") as f:
+            f.write(text)
+
+    def task_note(self, task, front=""):
+        os.makedirs(os.path.join(self.proj, "tasks"), exist_ok=True)
+        with open(os.path.join(self.proj, "tasks", task + "-x.md"), "w") as f:
+            f.write(f"---\ntype: task\nstatus: todo\n{front}---\n# {task}\n")
+
+    def refusal(self, project="p", task="T-9"):
+        return gates.epic_refusal(project, task)
+
+    def test_a_config_that_cannot_be_read_refuses(self):
+        with mock.patch.object(common, "CFG", os.path.join(self.tmp, "missing.toml")):
+            self.assertIn("G1 prior art", self.refusal())
+
+    def test_a_config_without_a_vault_refuses(self):
+        with open(self.cfg_file, "w") as f:
+            f.write("[roles]\n")
+        self.assertIn("G1 prior art", self.refusal())
+
+    def test_a_vault_folder_that_is_not_there_refuses(self):
+        self.write_cfg(os.path.join(self.tmp, "gone"))
+        self.assertIn("G1 prior art", self.refusal())
+
+    def test_a_project_folder_that_cannot_be_read_refuses(self):
+        self.write("Epic-notes.md", "---\ntype: epic\nstatus: todo\n---\n# Epic: notes\n")
+        os.chmod(self.proj, 0)
+        self.addCleanup(os.chmod, self.proj, 0o755)
+        self.assertIn("G1 prior art", self.refusal())
+
+    def test_a_task_note_that_cannot_be_found_refuses_next_to_a_shape_epic(self):
+        self.write("Epic-notes.md", "---\ntype: epic\nstatus: todo\n---\n# Epic: notes\n")
+        r = self.refusal()
+        self.assertIn("no Task note matches", r)
+        self.assertIn("went through Shape", r)
+
+    def test_a_note_that_cannot_be_read_refuses_next_to_a_shape_epic(self):
+        self.write("Epic-notes.md", "---\ntype: epic\nstatus: todo\n---\n# Epic: notes\n")
+        self.task_note("T-9")
+        os.chmod(os.path.join(self.proj, "tasks", "T-9-x.md"), 0)
+        self.addCleanup(os.chmod, os.path.join(self.proj, "tasks", "T-9-x.md"), 0o644)
+        self.assertIn("no Task note matches", self.refusal())
+
+    def test_epics_that_skipped_shape_or_are_done_do_not_refuse_a_missing_note(self):
+        self.write("Epic-a.md", "---\ntype: epic\nstatus: todo\nshape: skipped\n---\n# Epic: a\n")
+        self.write("Epic-b.md", "---\ntype: epic\nstatus: done\n---\n# Epic: b\n")
+        self.assertIsNone(self.refusal())
+        self.write("Epic-c.md", "---\ntype: epic\nstatus: todo\n---\n# Epic: c\n")
+        self.assertIn("no Task note matches", self.refusal())
+
+    def test_a_project_with_no_epics_or_no_folder_does_not_refuse_a_missing_note(self):
+        self.assertIsNone(self.refusal())
+        self.assertIsNone(gates.epic_refusal("nope", "T-9"))  # no such project folder: a bug fix in an untracked repo
+
+    def test_a_note_without_an_epic_link_is_not_gated(self):
+        self.task_note("T-9", "story: none\n")
+        self.assertIsNone(self.refusal())
+
+    def test_a_bad_project_name_refuses(self):
+        self.assertIn("bad project name", gates.epic_refusal("../elsewhere", "T-9"))
+
+    def test_a_found_note_still_runs_the_epic_gate(self):
+        self.write("Prior-art.md", note())
+        self.write("Epic-notes.md", epic())
+        self.task_note("T-9", 'epic: "[[Epic-notes]]"\n')
+        self.assertIn("Epic-notes", self.refusal())
+        self.write("Epic-notes.md", epic(extra_fm=f"prior_art_approved: {priorart.check(epic(), note())['hash']}"))
+        self.assertIsNone(self.refusal())
+
+    def test_work_class_still_fails_open_to_production_on_a_broken_config(self):
+        with mock.patch.object(common, "CFG", os.path.join(self.tmp, "missing.toml")):
+            self.assertEqual(gates.work_class("p", "T-9"), "production")
+
+
 class Cli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="priorart-")
@@ -472,6 +568,20 @@ class G1InCode(unittest.TestCase):
     def test_the_build_runner_lets_an_approved_epic_through(self):
         self.approved()
         self.assertNotIn("prior art", self.build("T-3").stderr)
+
+    def test_the_build_runner_refuses_a_config_it_cannot_read(self):
+        r = subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", "1", "--worktree", self.repo("T-4"), "--prompt", "x",
+                            "--dry", "--project", "p", "--task", "T-4"], capture_output=True, text=True,
+                           env=dict(self.env, FORGE_CONFIG=os.path.join(self.tmp, "missing.toml")), timeout=90)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("G1 prior art", r.stderr)
+
+    def test_the_build_runner_refuses_a_task_note_it_cannot_find_next_to_a_shape_epic(self):
+        self.unapproved()
+        r = subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", "1", "--worktree", self.repo("T-5"), "--prompt", "x",
+                            "--dry", "--project", "p", "--task", "T-5"], capture_output=True, text=True, env=self.env, timeout=90)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no Task note matches", r.stderr)
 
 
 if __name__ == "__main__":

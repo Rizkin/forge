@@ -147,6 +147,10 @@ class BuildErrorLabel(Base):
         if local:
             with open(cfgfile, "a") as f:
                 f.write(f'\n[local_llm]\nenabled = true\nurl = "http://127.0.0.1:{self.fake.port}"\nmodel = "lfm3"\nkeep_alive = "30m"\ntimeout_s = 2\n')
+        vault = os.path.join(fake, "vault")  # bin/build's G1 gate fails closed without a readable vault (forgelib/gates.py)
+        os.makedirs(os.path.join(vault, "Forge"))
+        with open(cfgfile, "a") as f:
+            f.write(f'\n[vault]\npath = "{vault}"\nforge_dir = "Forge"\n')
         env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, FAKE_RESULT=text, FORGE_CONFIG=cfgfile,
                    FORGE_STATE_DIR=self.state)
         wt = repo(task)

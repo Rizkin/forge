@@ -1,11 +1,12 @@
 """The runner's slice 2 nodes: Doc, Brief, Ralph, Verify with tools, PR, CI, Gate (G3) and Merge, the hard stops that end in
 AwaitingGate, and the baseline rule. Every external program (claude, gh, bin/build, bin/ralph, ci-gate, watch-pr, skills) is a fake."""
 import json, os, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_runner as tr  # noqa: E402
 from test_runner import TMP, fake, git  # noqa: E402
-from forgelib import orchestration, runner, vault  # noqa: E402
+from forgelib import common, orchestration, runner, vault  # noqa: E402
 
 os.environ["FORGE_CI_RETRY_PAUSE"] = "0"
 N = [0]
@@ -176,6 +177,14 @@ class Case(unittest.TestCase):
         self.wt, self.bare = remote_repo()
         self.cfg, self.note = vault_note(self.task)
         self.tools = tools(self.d)
+        # the Doc node's gates.refusal probe loads the config itself, and the G1 gate fails closed (forgelib/gates.py):
+        # point it at this test's vault, as a real run's config would
+        cfg_file = os.path.join(self.d, "config.toml")
+        with open(cfg_file, "w") as f:
+            f.write(f'[vault]\npath = "{self.cfg["vault"]["path"]}"\nforge_dir = "Forge"\n')
+        patcher = mock.patch.object(common, "CFG", cfg_file)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def start(self, check=tr.GREEN, tier=2, doc=None, cfg=True, **kw):
         self.st = runner.new_state(worktree=self.wt, task=self.task, project="rt", brief="", check=check, tier=tier, verify_model="opus",

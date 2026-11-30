@@ -41,6 +41,13 @@ sys.exit(step.get("rc", 0))
 
 _PREV_STATE = os.environ.get("FORGE_STATE_DIR")
 
+# bin/build's gates read the config and fail closed (forgelib/gates.py): like a real forge run, every build here has a vault.
+VAULT = os.path.join(TMP, "vault")
+os.makedirs(os.path.join(VAULT, "Forge"), exist_ok=True)
+VAULT_CFG = os.path.join(TMP, "vault-config.toml")
+with open(VAULT_CFG, "w") as f:
+    f.write(f'[vault]\npath = "{VAULT}"\nforge_dir = "Forge"\n')
+
 
 def tearDownModule():
     if _PREV_STATE is not None:
@@ -107,7 +114,7 @@ class BuildEvents(unittest.TestCase):
             open(p, "w").write(body)
             os.chmod(p, 0o755)
         json.dump(plan, open(os.path.join(fake, "plan.json"), "w"))
-        env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, **(env_extra or {}))
+        env = dict(os.environ, FORGE_CONFIG=VAULT_CFG, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, **(env_extra or {}))
         wt = repo(task)
         proc = subprocess.Popen([sys.executable, os.path.join(BIN, "build"), "--tier", str(tier), "--worktree", wt, "--prompt", prompt,
                                  "--project", "bo", "--task", task, *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
