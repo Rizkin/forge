@@ -1,14 +1,14 @@
-{"input": "Message:\nClaude AI usage limit reached. Your limit will reset at 2:30 pm (Asia/Kolkata)", "expect": {"reset": "14:30"}, "match": "parse"}
-{"input": "Message:\n5-hour limit reached - resets 7pm", "expect": {"reset": "19:00"}, "match": "parse"}
-{"input": "Message:\nusage limit reached, resets 14:30", "expect": {"reset": "14:30"}, "match": "parse"}
-{"input": "Message:\nRate limit reached, retry in 20 seconds", "expect": {"reset": null}, "match": "parse"}
-{"input": "Message:\nYour limit will reset at 12:00 am", "expect": {"reset": "00:00"}, "match": "parse"}
-{"input": "Message:\nLimit reached. It resets at 12:15 pm (Europe/Paris)", "expect": {"reset": "12:15"}, "match": "parse"}
-{"input": "Message:\nUsage limit reached, resets 9am", "expect": {"reset": "09:00"}, "match": "parse"}
-{"input": "Message:\nYou have hit the limit. Resets at 11:45 PM", "expect": {"reset": "23:45"}, "match": "parse"}
-{"input": "Message:\nToo many requests, please try again later", "expect": {"reset": null}, "match": "parse"}
-{"input": "Message:\n5-hour limit reached, resets 6:05 am (America/New_York)", "expect": {"reset": "06:05"}, "match": "parse"}
-{"input": "Message:\nQuota used up. Reset at 23:10", "expect": {"reset": "23:10"}, "match": "parse"}
-{"input": "Message:\nlimit reached; resets at 1 pm", "expect": {"reset": "13:00"}, "match": "parse"}
-{"input": "Message:\nThe service reports a limit but gives no reset information", "expect": {"reset": null}, "match": "parse"}
-{"input": "Message:\nUsage limit reached. Resets 8:00 AM (Europe/London)", "expect": {"reset": "08:00"}, "match": "parse"}
+{"input": "Message:\nClaude AI usage limit reached. Your limit will reset at 2:30 pm (Asia/Kolkata)", "expect": {"reset": "14:30", "zone": "Asia/Kolkata"}, "match": "parse"}
+{"input": "Message:\n5-hour limit reached - resets 7pm", "expect": {"reset": "19:00", "zone": null}, "match": "parse"}
+{"input": "Message:\nusage limit reached, resets 14:30", "expect": {"reset": "14:30", "zone": null}, "match": "parse"}
+{"input": "Message:\nRate limit reached, retry in 20 seconds", "expect": {"reset": null, "zone": null}, "match": "parse"}
+{"input": "Message:\nYour limit will reset at 12:00 am", "expect": {"reset": "00:00", "zone": null}, "match": "parse"}
+{"input": "Message:\nLimit reached. It resets at 12:15 pm (Europe/Paris)", "expect": {"reset": "12:15", "zone": "Europe/Paris"}, "match": "parse"}
+{"input": "Message:\nUsage limit reached, resets 9am", "expect": {"reset": "09:00", "zone": null}, "match": "parse"}
+{"input": "Message:\nYou have hit the limit. Resets at 11:45 PM", "expect": {"reset": "23:45", "zone": null}, "match": "parse"}
+{"input": "Message:\nToo many requests, please try again later", "expect": {"reset": null, "zone": null}, "match": "parse"}
+{"input": "Message:\n5-hour limit reached, resets 6:05 am (America/New_York)", "expect": {"reset": "06:05", "zone": "America/New_York"}, "match": "parse"}
+{"input": "Message:\nQuota used up. Reset at 23:10", "expect": {"reset": "23:10", "zone": null}, "match": "parse"}
+{"input": "Message:\nlimit reached; resets at 1 pm", "expect": {"reset": "13:00", "zone": null}, "match": "parse"}
+{"input": "Message:\nThe service reports a limit but gives no reset information", "expect": {"reset": null, "zone": null}, "match": "parse"}
+{"input": "Message:\nUsage limit reached. Resets 8:00 AM (Europe/London)", "expect": {"reset": "08:00", "zone": "Europe/London"}, "match": "parse"}

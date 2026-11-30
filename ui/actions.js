@@ -45,7 +45,7 @@ const sure = (title, text, yes, cmd, task, args) => confirmDialog(title, text, y
 function gateRow(g) {
   return h('div', {class: 'row', tone: 'var(--action)'}, h('span', {class: 'subject'}, h('small', {}, g.task + ' · ' + g.gate + ' · ' + g.node), h('strong', {}, g.summary || 'waiting for you')),
     pill('Waiting', 'var(--action)'), h('span', {}),
-    h('span', {class: 'live'},
+    h('span', {class: 'gate-actions'},
       h('button', {class: 'key', type: 'button', 'data-key': 'ap-' + g.task, onclick: () => sure('Approve ' + g.gate + ' for ' + g.task, g.summary + ' Approving lets the Task go on (a hard stop is retried with fresh rounds).', 'Approve ' + g.task, 'gate', g.task, {decision: 'approve'})}, h('span', {}, 'Approve')),
       h('button', {class: 'sub', type: 'button', 'data-key': 'rj-' + g.task, onclick: () => sure('Reject ' + g.gate + ' for ' + g.task, g.summary + ' Rejecting stops the Task.', 'Reject ' + g.task, 'gate', g.task, {decision: 'reject'})}, 'Reject')));
 }

@@ -261,7 +261,7 @@ class LocalLlmCheck(Base):
 class E9Guard(unittest.TestCase):
     """No gate, review, verify, escalation or G3 code path may call the local model: only these files mention the module."""
     ALLOWED = {"bin/forgelib/local_llm.py", "bin/forgelib/render.py", "bin/build", "bin/forgelib/checks.py", "bin/forgelib/lanechores.py",
-               "tests/test_local_llm.py", "tests/test_local_llm_wiring.py", "tests/test_lane_chores.py",
+               "tests/test_local_llm.py", "tests/test_local_llm_wiring.py", "tests/test_lane_chores.py", "tests/test_g07_chores.py", "tests/test_g07_minors.py",
                # slice 3b: the improvement loop (it reads the decision log and the prompt store; it is never on a decision path)
                "bin/llm-loop", "bin/forgelib/local_llm_evals.py", "bin/forgelib/local_llm_loop.py", "bin/forgelib/local_llm_versions.py",
                "bin/forgelib/uillm.py", "tests/test_llm_evals.py", "tests/test_llm_loop.py", "tests/test_llm_api.py"}

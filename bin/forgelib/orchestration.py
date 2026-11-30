@@ -191,6 +191,17 @@ def validate(doc):
         out.append("the Doc node must come before the Brief node")
     if "Merge" in kinds and "Verify" not in kinds[:kinds.index("Merge")]:
         out.append("no Verify node before Merge: nothing may merge unverified (reference/merge-safety.md)")
+    for i, node in enumerate(ids):
+        if node.get("kind") != "Merge":
+            continue
+        earlier = ids[:i]
+        if not any(n.get("kind") == "Verify" and n.get("when", "always") == "always" for n in earlier):
+            out.append("every Merge requires an unconditional Verify before it")
+        # A G3 node that exists must come before the Merge. A pipeline with no G3 node at all is the waivable
+        # hard-gate removal below (confirm_remove_hard_gate), so it is not refused here.
+        has_g3 = any(n.get("kind") == "Gate" and n.get("gate") == "G3" for n in ids)
+        if has_g3 and not any(n.get("kind") == "Gate" and n.get("gate") == "G3" and n.get("when", "always") in ("always", "irreversible_in_diff") for n in earlier):
+            out.append("every Merge requires G3 before it")
     hard = []
     gates = doc.get("project_gates", ["G1", "G2"])
     for g in ("G1", "G2"):
@@ -362,9 +373,9 @@ def parse_note(text):
         return fm, None
 
 
-def _read_level(path, heading, what, problems, level):
+def _read_level(path, heading, what, problems, level, cfg=None):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with (vault.open_note(cfg, path, "r", encoding="utf-8", errors="replace") if cfg else open(path, encoding="utf-8", errors="replace")) as f:
             text = f.read()
     except OSError:
         return None, {}
@@ -393,12 +404,12 @@ def load(project, task=None, cfg=None, forge_dir=None):
     problems = []
     proj_doc, proj_fm = None, {}
     if vault._safe_name(project):
-        proj_doc, proj_fm = _read_level(os.path.join(common.vault_forge(cfg), project, "Orchestration.md"), None, "Orchestration.md", problems, "project")
+        proj_doc, proj_fm = _read_level(os.path.join(common.vault_forge(cfg), project, "Orchestration.md"), None, "Orchestration.md", problems, "project", cfg=cfg)
     task_doc = None
     if task and vault._safe_name(project):
         note = vault.find_task_note(cfg, project, task)
         if note:
-            task_doc, _ = _read_level(note, HEADING, "the Task note's override", problems, "task")
+            task_doc, _ = _read_level(note, HEADING, "the Task note's override", problems, "task", cfg=cfg)
     merged, mp = merge([glob, proj_doc, task_doc])
     approved = {"approved_at": str(proj_fm.get("approved_at", "") or ""), "approved_hash": str(proj_fm.get("approved_hash", "") or "")}
     approved["matches"] = (hash_field(proj_doc) == approved["approved_hash"]) if (approved["approved_hash"] and proj_doc is not None) else None

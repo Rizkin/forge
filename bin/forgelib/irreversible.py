@@ -12,7 +12,7 @@ Only added lines are scanned, and not docs (.md, .rst, .txt, docs/). A clear hit
 judge (a generated migration, a --force-with-lease push) goes to `ask(hunks)`: one Opus call with just the matching hunks, redacted.
 Its answer must contain `irreversible: false` to pass; `true`, anything else, no answer or no `ask` waits for the user. Never a local model (E9).
 """
-import os, re, shlex
+import ast, os, re, shlex
 from . import common
 
 DOCS = re.compile(r"(^|/)docs?/|\.(md|rst|txt)$", re.I)
@@ -27,7 +27,7 @@ CLEAR = [
                           r"\bhelm\s+(upgrade|install)\b|\bdocker\s+push\b")),
     ("migration_removes", re.compile(r"\b(DeleteModel|RemoveField|drop_column|drop_table|DropColumn|DropTable|dropColumn|dropTable|remove_column)\b")),
 ]
-CANDIDATE = re.compile(r"\bgit\b|[$`]\S*\s+(branch|push)\b", re.I)
+CANDIDATE = re.compile(r"\bgit\b|\brm\b|[$`]\S*\s+(branch|push)\b", re.I)
 SAFE_READS = {"status", "log", "diff", "show", "rev-parse", "ls-files", "fetch"}
 UNSAFE_LONG = ("--output", "--no-index", "--upload-pack", "--receive-pack", "--exec", "--prune", "--force", "--ext-diff")
 GIT_UNREADABLE = re.compile(r"\bgit\s+(-\S+\s+)*(?!(status|log|diff|show|rev-parse|ls-files|fetch|remote)\b)[a-z]", re.I)
@@ -85,11 +85,19 @@ def _plain_git(args):
     return True
 
 
+def _rm_rf(args):
+    """True for an rm that is both recursive and forced, however the flags are spelled (-rf, -fr, -r -f, -Rf, --recursive --force)."""
+    shorts, longs = _flags(args)
+    recursive = "r" in shorts or "R" in shorts or any(_long(o, "--recursive", 3) for o in longs)
+    force = "f" in shorts or any(_long(o, "--force", 3) for o in longs)
+    return recursive and force
+
+
 def _statement_kinds(st, depth):
     kinds = set()
     for tok in st:
         if " " in tok and CANDIDATE.search(tok):
-            kinds |= _git_kinds(tok, depth + 1)
+            kinds |= _shell_kinds(tok, depth + 1)
     i = 0
     while i < len(st) and ASSIGN.match(st[i]):
         i += 1
@@ -102,13 +110,16 @@ def _statement_kinds(st, depth):
         kinds.add("shell_unparsed")
     wrapped = os.path.basename(st[i]) in WRAPPERS
     for k, tok in enumerate(st):
-        if os.path.basename(tok) == "git" and (wrapped or all(ASSIGN.match(t) or t in WRAPPERS or t.endswith(":") or t.startswith("-") for t in st[:k])):
-            if not _plain_git(st[k + 1:]):
+        name = os.path.basename(tok)
+        if name in ("git", "rm") and (wrapped or all(ASSIGN.match(t) or t in WRAPPERS or t.endswith(":") or t.startswith("-") for t in st[:k])):
+            if name == "git" and not _plain_git(st[k + 1:]):
                 kinds.add("git_not_allowlisted")
+            elif name == "rm" and _rm_rf(st[k + 1:]):
+                kinds.add("rm_rf")
     return kinds
 
 
-def _git_kinds(text, depth=0):
+def _shell_kinds(text, depth=0):
     """Git use that is not plainly read-only, found by tokenizing each logical line the way a shell would. A line that cannot be read with
     confidence (eval, sh -c, a variable or `$(...)` as the command, an alias, an unbalanced quote, nesting deeper than 3) counts as unsafe."""
     kinds = set()
@@ -161,14 +172,20 @@ OPS = re.compile(r"\b(?:migrations|op)\.(\w+)\(")
 
 
 def _additive_only(text):
-    """A migration whose every operation (migrations.X(...) or op.X(...)) is one that only adds."""
-    ops = OPS.findall(text)
-    return bool(ops) and all(o in ADDITIVE for o in ops)
+    """Only a closed set of migration calls may bypass the unclear path."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    return bool(calls) and all(isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                              and n.func.value.id in ("op", "migrations") and n.func.attr in ADDITIVE for n in calls)
 
 
 def _delete_without_where(added):
-    for i, line in enumerate(added):
-        if DELETE.search(line) and not WHERE.search(" ".join(added[i:i + 4])):
+    # The semicolon is a statement boundary; WHERE in a later statement never counts.
+    for statement in "\n".join(added).split(";"):
+        if DELETE.search(statement) and not WHERE.search(statement):
             return True
     return False
 
@@ -176,17 +193,23 @@ def _delete_without_where(added):
 def classify(diff, prod_hosts=()):
     hits, unclear, hunks = [], [], []
     for path, added, hunk in _files(diff or ""):
-        if DOCS.search(path) or not added:
+        if DOCS.search(path):
             continue
         text = "\n".join(added)
         kinds = [k for k, rx in CLEAR if rx.search(text)]
-        kinds += sorted(_git_kinds(text))
+        kinds += sorted(_shell_kinds(text))
         if _delete_without_where(added):
             kinds.append("delete_no_where")
         if any(h and h in text for h in prod_hosts):
             kinds.append("production_host")
         if kinds:
             hits += [{"kind": k, "file": path} for k in kinds]
+            continue
+        retained = [l[1:] for l in hunk.splitlines() if l.startswith((" ", "+")) and not l.startswith("+++")]
+        removed_where = any(l.startswith("-") and not l.startswith("---") and WHERE.search(l) for l in hunk.splitlines())
+        if DELETE.search("\n".join(retained)) and (removed_where or _delete_without_where(retained)):
+            unclear.append({"kind": "changed_delete", "file": path})
+            hunks.append(hunk)
             continue
         if MIGRATION.search(path) and _additive_only(text):
             continue

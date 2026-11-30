@@ -1,16 +1,45 @@
 {
   "version": 1,
   "chore": "quota_reset",
-  "system": "You read the message of a usage limit and give the local time when it resets, as 24-hour HH:MM. Convert am and pm to 24-hour time and ignore the time zone name. If the message gives no reset time of day, answer null. Answer with JSON only: {\"reset\": \"HH:MM\"} or {\"reset\": null}.",
+  "system": "Extract a reset time explicitly supported by the message, as 24-hour HH:MM, and preserve its IANA timezone or UTC in zone. A bare number without minutes or am/pm is ambiguous: answer reset null and zone null. Never guess. Answer JSON only: {\"reset\":\"HH:MM\" or null,\"zone\":\"Area/City\" or \"UTC\" or null}.",
   "schema": {
     "type": "object",
-    "properties": {"reset": {"type": ["string", "null"]}},
-    "required": ["reset"]
+    "properties": {
+      "reset": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "zone": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "reset",
+      "zone"
+    ],
+    "additionalProperties": false
   },
   "examples": [
-    {"input": "Message:\nClaude AI usage limit reached. Your limit will reset at 2:30 pm (Asia/Kolkata)", "output": "{\"reset\": \"14:30\"}"},
-    {"input": "Message:\n5-hour limit reached - resets 7pm", "output": "{\"reset\": \"19:00\"}"},
-    {"input": "Message:\nusage limit reached, resets 14:30", "output": "{\"reset\": \"14:30\"}"},
-    {"input": "Message:\nRate limit reached, retry in 20 seconds", "output": "{\"reset\": null}"}
+    {
+      "input": "Message:\nClaude AI usage limit reached. Your limit will reset at 2:30 pm (Asia/Kolkata)",
+      "output": "{\"reset\": \"14:30\", \"zone\": \"Asia/Kolkata\"}"
+    },
+    {
+      "input": "Message:\n5-hour limit reached - resets 7pm",
+      "output": "{\"reset\": \"19:00\", \"zone\": null}"
+    },
+    {
+      "input": "Message:\nusage limit reached, resets 14:30",
+      "output": "{\"reset\": \"14:30\", \"zone\": null}"
+    },
+    {
+      "input": "Message:\nRate limit reached, retry in 20 seconds",
+      "output": "{\"reset\": null, \"zone\": null}"
+    }
   ]
 }

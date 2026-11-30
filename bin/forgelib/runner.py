@@ -100,6 +100,7 @@ class State:
     repo: str = ""  # owner/name, from the PR url
     pr_number: int = 0
     pr_url: str = ""
+    g3_sha: str | None = None
     verified_sha: str | None = None  # the head the verifier passed; Merge refuses any other
     ci_tries: int = 0
     baseline_failed: bool = False  # the check's failures are all ones the base commit has too (D6)
@@ -109,6 +110,13 @@ class State:
 
 def run_dir(project, task):
     return common.state_dir("runner", ledger.safe(project), ledger.safe(task))
+
+
+def lock_path(rundir):
+    # The lock inode must survive deletion/recreation of this Task's run folder.
+    parent = os.path.join(os.path.dirname(rundir), ".locks")
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    return os.path.join(parent, os.path.basename(rundir) + ".lock")
 
 
 def load_state(rundir):
@@ -124,7 +132,7 @@ def decide(rundir, decision):
     """Record the user's answer to the gate a Task is waiting at; the next `run` acts on it. False if it is not waiting at one."""
     if decision not in ("approve", "reject"):
         raise ValueError("decision must be approve or reject")
-    fd = acquire(os.path.join(rundir, "lock"))
+    fd = acquire(lock_path(rundir))
     try:
         try:
             st = load_state(rundir)
@@ -327,10 +335,10 @@ class Runner(NodesMixin):
                 st.stage = "Stopped"
         self.save()
 
-    def run(self):
+    def run(self, lock_fd=None):
         """Run until the Task ends ("Ready" or "Stopped") or is held ("Paused", "AwaitingGate"); return the stage.
         Raises Busy if another runner holds the Task."""
-        fd = acquire(os.path.join(self.dir, "lock"))
+        fd = acquire(lock_path(self.dir)) if lock_fd is None else lock_fd
         try:
             self._release()
             while self.st.stage not in TERMINAL and self.st.stage not in HELD:
@@ -340,7 +348,8 @@ class Runner(NodesMixin):
                     break
                 self._step()
         finally:
-            os.close(fd)
+            if lock_fd is None:
+                os.close(fd)
             reap.reap_run(self.run_id, "run_end", self.st.project, self.st.task)
             obs.ship_detached()
         return self.st.stage
@@ -535,7 +544,7 @@ class Runner(NodesMixin):
             st.check_ok = True
             return "baseline", "NEXT"
         if self.fix_used() >= st.max_fix:
-            return self.stop(f"tests still failing after {st.max_fix} fix rounds")
+            return self.hard_stop(f"tests still failing after {st.max_fix} fix rounds", on_approve=self.to("Verify") or self.cur["id"])
         tail = "\n".join(common.redact(line) for line in r.out.splitlines()[-80:])
         self.write_fix_prompt(["The tests fail. Output tail:", tail])
         return "fail", "Fix"
@@ -585,7 +594,7 @@ class Runner(NodesMixin):
     def node_Fix(self):
         st = self.st
         st.head_before_fix = self.git("rev-parse", "HEAD")
-        outcome, nxt = self.run_builder(st.pending_fix, "fix")
+        outcome, nxt = self.build_with_retry(st.pending_fix, "fix")
         if st.orch and nxt == "Check" and self.git("rev-parse", "HEAD") == st.head_before_fix and not self.dirty():
             return self.stop("empty fix: the fix round changed nothing")
         if nxt == "Check":
