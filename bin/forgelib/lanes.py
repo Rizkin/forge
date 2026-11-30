@@ -850,7 +850,7 @@ class Lanes:
                 self.s["relaunch"].append(tid)  # no free lane or tier slot yet: keep its place
         for tid in sorted(tasks):
             t = tasks[tid]
-            if self.is_ready(t, tasks) and self.free_lane() is not None and self.tier_ok(t):
+            if self.is_ready(t, tasks) and self.free_lane(tid) is not None and self.tier_ok(t):  # the Task's own reserved clone lane counts as free for it
                 self.start(t, fresh=True)
 
     def start(self, t, fresh=False):

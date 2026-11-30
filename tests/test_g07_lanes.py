@@ -14,6 +14,21 @@ class LaneFixes(unittest.TestCase):
         self.assertEqual(L.free_lane(),2)
         self.assertEqual(L.free_lane('P-01'),1)
         self.assertEqual(L.free_lane('P-02'),2)
+    def test_a_todo_task_that_owns_the_only_clone_lane_is_launched(self):
+        # Astra v2-fixes major 1: launch() asked free_lane() without the Task id, so the Task's own reservation looked taken.
+        L=object.__new__(lanes.Lanes);L.lanes={};L.max_lanes=lambda:1
+        L.s={'checks_failed':False,'relaunch':[],'limited':[],'refusals':{},'pending_escalations':{},'paused_tasks':[],'awaiting':[]}
+        L.clone_owners=lambda:{1:{'P-01'}}
+        L.tier_ok=lambda t:True
+        L.start=mock.Mock(return_value=True)
+        t={'id':'P-01','status':'todo','needs_user':False,'blocked_by':[],'tier':3}
+        L.launch({'P-01':t})
+        L.start.assert_called_once_with(t,fresh=True)
+        # control: a Task that does not own the reserved lane still has to wait
+        L.start.reset_mock()
+        t2={'id':'P-02','status':'todo','needs_user':False,'blocked_by':[],'tier':3}
+        L.launch({'P-02':t2})
+        L.start.assert_not_called()
     def test_recovered_marker_cannot_suppress_second_recovery(self):
         L=object.__new__(lanes.Lanes);L.lanes={};L.s={'relaunch':[],'recovered':['P-01'],'awaiting':[],'paused_tasks':[],'pending_escalations':{}}
         L.live_runner=lambda tid:False;L.write=mock.Mock();L.hard_block=mock.Mock()
