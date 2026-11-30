@@ -24,6 +24,8 @@ Forge/<project>/spikes/<slug>.md    # <=10 lines
 Forge/<project>/map.md, D-NNN-*.md  # wayfinder (type: decision)
 ```
 
+A Story note also holds the folded acceptance pack (`bin/acceptance`, C6): `bin/acceptance record` writes it between `<!-- forge:acceptance ... -->` sentinels, and `bin/acceptance check` refuses a Story whose last Task is done but whose pack is missing, malformed, or hides a failing example (see `stages/5-validate.md`).
+
 ## Task frontmatter (single source of truth)
 ```
 type: task | story | epic | decision

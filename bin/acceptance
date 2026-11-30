@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""forge Story-level acceptance (C6): the flow check that runs when a Story's last Task is done, and the folded pack it leaves.
+
+usage: acceptance check --project P --story S
+       acceptance record --project P --story S --input FILE|- [--by verifier] [--today YYYY-MM-DD]
+Exit 1 on any refusal, on a failing example, or when the Story's last Task is not done yet. `record` reads JSON:
+  {"examples": [{"id": "S-01", "result": "pass", "evidence": ".."}], "happy": ["S-01"], "error": ["S-03"], "drift": "none"}
+"""
+import argparse, datetime, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import acceptance, common
+
+
+def _day(s):
+    return datetime.date.fromisoformat(s) if s else None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", choices=("check", "record"))
+    ap.add_argument("--project", required=True)
+    ap.add_argument("--story", required=True, help="the slug in Story-<slug>.md")
+    ap.add_argument("--input", help="record: JSON facts file, or - for stdin")
+    ap.add_argument("--by", help="record: who ran the check (default: verifier)")
+    ap.add_argument("--today", help="YYYY-MM-DD for the pack date")
+    a = ap.parse_args()
+    try:
+        cfg = common.load_cfg()
+        if a.cmd == "record":
+            if not a.input:
+                ap.error("record needs --input FILE|-")
+            raw = sys.stdin.read() if a.input == "-" else open(a.input, encoding="utf-8").read()
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("the input JSON must be an object")
+            if a.by:
+                data["by"] = a.by
+            name, r = acceptance.record(cfg, a.project, a.story, data, today=_day(a.today))
+        else:
+            name, r = acceptance.gate(cfg, a.project, a.story, today=_day(a.today))
+    except Exception as e:
+        print(f"refused: cannot run the check: {type(e).__name__}: {common.redact(str(e), 200)}")
+        return 1
+    for line in r["refused"]:
+        print("refused:", line)
+    for x in r.get("examples", []):
+        print(f"example: {x['id']} {x['result']} — {x['evidence']}")
+    if r.get("failed"):
+        print("failing:", ", ".join(r["failed"]))
+    if r.get("drift"):
+        print("spec drift:", r["drift"])
+    if r.get("tasks"):
+        print(f"tasks: {sum(1 for t in r['tasks'] if t['status'] == 'done')}/{len(r['tasks'])} done")
+    if a.cmd == "record" and r.get("written"):
+        print(f"ok: wrote the acceptance pack into {name} ({r.get('verdict')})")
+        return 1 if r.get("verdict") == "FAIL" else 0
+    ok = not r["refused"] and r.get("verdict") == "PASS"
+    if ok:
+        print(f"ok: {name}'s acceptance pack passes")
+    else:
+        tail = "" if not r.get("failed") else f"; {len(r['failed'])} example(s) fail"
+        print(f"FAIL: {len(r['refused'])} refusal(s){tail}; the Story-level check has not passed")
+    return 0 if ok else 1
+
+
+sys.exit(main())
