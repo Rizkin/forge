@@ -115,9 +115,46 @@ def _logfile(name):
 
 def _read_pid(name):
     rec = common.read_json(_pidfile(name), None)
-    return rec if (isinstance(rec, dict) and type(rec.get("pid")) is int and rec["pid"] > 1
-                   and isinstance(rec.get("match"), str) and rec["match"]
-                   and type(rec.get("start_ticks")) is int and rec["start_ticks"] > 0) else None
+    if not (isinstance(rec, dict) and type(rec.get("pid")) is int and rec["pid"] > 1 and isinstance(rec.get("match"), str) and rec["match"]):
+        return None
+    if "start_ticks" not in rec:
+        return _migrate_legacy(name, rec)  # written by master, before start ticks existed
+    return rec if type(rec["start_ticks"]) is int and rec["start_ticks"] > 0 else None
+
+
+LEGACY_SKEW_S = (-2.0, 30.0)  # record's `started` minus the process's real start time: written just after Popen, so small and not negative
+
+
+def _proc_started_at(pid):
+    """When a pid's process began, in epoch seconds (boot time + start ticks), or None."""
+    ticks = _proc_start(pid)
+    try:
+        with open("/proc/stat") as f:
+            btime = next(int(x.split()[1]) for x in f if x.startswith("btime "))
+        return btime + ticks / os.sysconf("SC_CLK_TCK") if ticks is not None else None
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
+def _migrate_legacy(name, rec):
+    """Master's pid files have no start_ticks. Adopt one only when the process is provably the one we started, then stamp it with its
+    start ticks so every later read takes the normal path. A pid that cannot be proved ours (gone, another command line, a start time
+    far from the record's `started`, no `started`) is unreadable, as before: it is never signalled."""
+    pid, started = rec["pid"], rec.get("started")
+    if type(started) not in (int, float):
+        return None
+    st = _proc_state(pid)
+    if st is None or st == "Z" or rec["match"] not in _cmdline(pid):
+        return None
+    at, ticks = _proc_started_at(pid), _proc_start(pid)
+    if at is None or ticks is None or ticks <= 0 or not LEGACY_SKEW_S[0] <= started - at <= LEGACY_SKEW_S[1]:
+        return None
+    rec = dict(rec, start_ticks=ticks)
+    try:
+        common.write_atomic(_pidfile(name), json.dumps(rec))
+    except OSError as ex:
+        common.log_error("stack.migrate_pid", ex)  # identity is proved; the next read just migrates again
+    return rec
 
 
 def _proc_state(pid):
