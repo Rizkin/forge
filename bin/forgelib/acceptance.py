@@ -33,7 +33,7 @@ but are refused as acceptance evidence. `record` takes the same facts as JSON:
 Anything unreadable fails closed: a missing Story, an unreadable Task list, an incomplete Story or a bad pack is refused, never
 passed.
 """
-import datetime, os, re
+import datetime, hashlib, os, re
 from . import common, vault
 
 BEGIN = "<!-- forge:acceptance (written by bin/acceptance; edits here are overwritten) -->"
@@ -397,15 +397,19 @@ def _replace(text, block):
 def record(cfg, project, story, data, today=None):
     """Write the verifier's pack into the Story note, hash-guarded, and return check's result on what was written. Refuses (and
     writes nothing) when the Story is incomplete, an example is not approved, evidence is a placeholder or a test, or the paths
-    and drift are missing."""
+    and drift are missing. The write hashes the bytes this function read, so a Story that changed or vanished in between raises
+    GuardConflict and the concurrent edit is never overwritten."""
     day = today or datetime.date.today()
     name = f"Story-{story}"
     path = _story_path(cfg, project, story)
     try:
-        text = _read(path)
+        with open(path, "rb") as f:
+            raw = f.read()
     except FileNotFoundError:
         return name, {"refused": [f"no {name}.md in Forge/{project}"], "examples": [], "failed": [], "drift": "",
                       "visible_lines": 0, "verdict": "", "written": False, "path": None}
+    sha = hashlib.sha256(raw).hexdigest()
+    text = raw.decode("utf-8").replace("\r\n", "\n")
     rows_status = tasks(cfg, project, story)
     why = _incomplete(rows_status)
     if why:
@@ -436,5 +440,5 @@ def record(cfg, project, story, data, today=None):
     if r["refused"]:
         return name, dict(r, written=False, path=None)
     rel = path[len(common.vault_forge(cfg)):].lstrip("/\\").replace("\\", "/")
-    vault.vault_write_guarded(cfg, rel, new, vault.sha256_file(path))
+    vault.vault_write_guarded(cfg, rel, new, sha)
     return name, dict(r, written=True, path=rel)

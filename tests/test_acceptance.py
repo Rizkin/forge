@@ -1,8 +1,9 @@
 import datetime, json, os, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin")
 sys.path.insert(0, BIN)
-from forgelib import acceptance
+from forgelib import acceptance, vault
 
 DAY = datetime.date(2026, 11, 30)
 
@@ -250,6 +251,51 @@ class Record(unittest.TestCase):
             f.write(task("T-001"))
         c = self.run_cli("check", "--project", "p", "--story", "csv")
         self.assertIn("no acceptance pack", c.stdout)
+
+
+class GuardedRecord(unittest.TestCase):
+    """check-c6 major: `record`'s vault guard must hash the bytes it actually read, so a Story edit that lands between the
+    read and the write is never clobbered and a Story deleted in that window is never recreated."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="acceptance-guard-")
+        self.story = os.path.join(self.tmp, "Forge", "p", "Story-csv.md")
+        os.makedirs(os.path.dirname(self.story))
+        with open(self.story, "w") as f:
+            f.write(STORY)
+        with open(os.path.join(os.path.dirname(self.story), "T-001-one.md"), "w") as f:
+            f.write(task("T-001"))
+        self.cfg = {"vault": {"path": self.tmp, "forge_dir": "Forge"}}
+
+    def data(self):
+        return {"examples": GOOD, "happy": ["S-01", "S-02"], "error": ["S-03"], "drift": "none", "by": "verifier"}
+
+    def record_with_edit_during(self, edit):
+        real_check = acceptance.check
+
+        def hooked(new, today=None):
+            edit()
+            return real_check(new, today)
+
+        with mock.patch.object(acceptance, "check", hooked):
+            return acceptance.record(self.cfg, "p", "csv", self.data())
+
+    def test_a_story_edited_after_the_read_is_never_clobbered(self):
+        def edit():
+            with open(self.story, "a") as f:
+                f.write("\nEdited in Obsidian while the verifier ran.\n")
+        with self.assertRaises(vault.GuardConflict):
+            self.record_with_edit_during(edit)
+        after = open(self.story).read()
+        self.assertIn("Edited in Obsidian", after)
+        self.assertNotIn(acceptance.BEGIN, after)
+
+    def test_a_story_deleted_after_the_read_is_never_recreated(self):
+        def edit():
+            os.remove(self.story)
+        with self.assertRaises(vault.GuardConflict):
+            self.record_with_edit_during(edit)
+        self.assertFalse(os.path.exists(self.story))
 
 
 if __name__ == "__main__":
