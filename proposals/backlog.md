@@ -74,3 +74,4 @@
 - `bin/budget show` prints the stop reason in short form only; `halt` is fail-open, so a vault that is down leaves the stop on stderr and in the runner but not in the note.
 - The budget stop for a tier-3 non-glm tool (opencode, command-code) uses that tier's limits; only `glm` counts as tier 2 for `attempt_type`.
 - Tests: the two runner tests were not run red against the old runner; the budget unit tests were written after `budget.py` existed, so only the gate, ledger, build and render hooks were seen failing first.
+- C2 minors: (1) budget.stated() placeholder detection is a heuristic (a long meaningless sentence passes). (2) A repeated runner statement hard-stops through the gate instead of rewording. (3) The lanes <rundir>/changed file is consumed by the next builder run, so a re-tier followed by a non-build node would hold it. (4) Other test classes may shadow unittest methods the way Escalation.fail did; a grep for def fail/error in tests would find them.
