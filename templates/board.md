@@ -1,7 +1,7 @@
 ---
 type: board
 project: PROJECT
-template_version: 2
+template_version: 3
 ---
 # PROJECT board
 
@@ -15,6 +15,44 @@ const n = s => t.where(p => p.status === s).length;
 const stages = t.where(p => p.status !== "done").map(p => p.stage).values.filter(Boolean);
 const cur = stages.length ? Math.min(...stages) : "-";
 dv.paragraph(`**${n("done")}/${t.length} done** · doing ${n("doing")} · blocked ${n("blocked")} · current stage ${cur}`);
+```
+
+## Outcome reviews
+On or after an Epic's brief `Review date`, until the recorded review is one `bin/outcome check` accepts; a partial or misspelled record keeps the reminder up. `outcome_review: false` on an Epic opts it out.
+```dataviewjs
+const P = "PROJECT";
+const today = dv.date("today");
+const VERDICTS = ["achieved", "adjust", "stop"];
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const CLASS = /^(defect|scope gap|design gap|wrong assumption)\s*:\s*(\S.*)$/i;
+const PLACEHOLDER = /^<.*>$|^(tbd|todo|\?+|-+)$/i;
+const recorded = p => {
+  if (p.outcome_review === false) return true;
+  const v = String(p.outcome ?? "").trim().toLowerCase();
+  if (!VERDICTS.includes(v)) return false;
+  const on = String(p.reviewed_on ?? "").trim();
+  if (!DATE.test(on)) return false;
+  const rd = dv.date(on);
+  if (!rd || !(rd <= today)) return false;
+  const f = p.outcome_findings;
+  if (!Array.isArray(f)) return false;
+  const read = x => { const m = String(x ?? "").trim().match(CLASS); return !!m && !PLACEHOLDER.test(m[2].trim()) && m[2].trim(); };
+  if (v !== "achieved" && !f.some(read)) return false;
+  return f.every(read);
+};
+const due = [];
+const epics = dv.pages(`"Forge/${P}"`).where(p => p.type === "epic" && p.file.folder === `Forge/${P}` && p.file.name.startsWith("Epic-") && !recorded(p)).values;
+for (const e of epics) {
+  const text = String(await dv.io.load(e.file.path) ?? "");
+  const brief = text.split(/^## /m).find(s => s.split("\n", 1)[0].trim().toLowerCase() === "brief") ?? "";
+  const date = brief.split("\n").map(l => {
+    const m = l.trim().match(/^- ([A-Za-z ]+?): *(.*)$/);
+    return m && m[1].trim().toLowerCase() === "review date" ? m[2].trim() : null;
+  }).find(x => x !== null);
+  if (date && DATE.test(date) && dv.date(date) <= today) due.push(`**outcome review due**: ${e.file.link} (review date ${date})`);
+}
+if (due.length) dv.list(due);
+else dv.paragraph("No outcome review due.");
 ```
 
 ## Hill chart

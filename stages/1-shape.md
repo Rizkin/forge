@@ -4,6 +4,8 @@ Goal: decide whether and what to build. Ends at **G1 (HARD)**: go / no-go / resh
 
 Judgment work runs on Opus. Fully interactive.
 
+Read this project's recorded outcome reviews before shaping (done Epics' `outcome` and `outcome_findings`; `bin/outcome due --project <project>` lists the unreviewed): defect → a risk line or a bug ticket, scope gap → the wedge or scope, design gap → a premise or a De-risk spike, wrong assumption → the premise challenge.
+
 ## Pick gstack-derived lenses (state which and why)
 
 - **Interrogate demand (office-hours):** ask one at a time, push for specifics, reject hand-waving.

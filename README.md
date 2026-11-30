@@ -13,7 +13,7 @@ Stages: 1 Shape · 2 Specify & design · 3 De-risk · 4 Build in slices · 5 Int
 
 ## Gates
 - **HARD:** G1 go/no-go after Shape on a fixed brief (outcome, user and trigger, success measure, constraints, exclusions, top risks (1 to 3), appetite, review date) and a build / buy / adapt / reuse decision per capability, both accepted by `bin/priorart check`; G2 spec and tickets approved; G3 irreversible actions (deploy, data deletion, force-push, production writes); G4 delivery sign-off before a user-visible release (`accepted_by`, `accepted_on`, `waived` and a 3-line receipt in the Epic, accepted by `bin/signoff check`), which G3 for that release needs.
-- **SOFT:** everything else; forge picks a default and flags it in the report. Bug fixes skip G2 unless a public contract changes.
+- **SOFT:** everything else; forge picks a default and flags it in the report. Bug fixes skip G2 unless a public contract changes. Outcome review (Stage 6, standing): on or after an Epic's brief review date the board shows `outcome review due` and the user records achieved / adjust / stop with findings classified defect / scope gap / design gap / wrong assumption (`bin/outcome due` / `check`); off per project with `[projects.<name>].outcome_review = false`.
 
 ## Commands
 `/forge-setup` (full checks and first-run walkthrough) · `/forge-sync` (upstream changes, one at a time) · `/forge-review` (reviewer panel on the current diff) · `/forge next <project> <task>` (cold-start the next ticket after `/clear`).
