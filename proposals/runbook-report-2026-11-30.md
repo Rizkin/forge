@@ -39,3 +39,34 @@ The fresh tester died after one line, so no gate ran; the judge marked C4, C5, C
 
 ## Pending your confirmation
 The nine rows marked "Pending PO confirmation" in proposals/overnight-decisions.md (the C10 record shape and flags, the C6 stop, both dead-checker reruns, the C12 build, the forge-stable tag creation, and the new template_version-stays-3 row from the board-date fix), plus this report's hard/small calls on the two Astra majors — the board-date HARD major is now fixed (a2625d8), the tag major stays deferred small.
+
+## Runbook 3 (3503bed..HEAD; Astra round 2 was the last review round)
+
+- b85837b report: board-date HARD major already fixed (a2625d8); template_version stays 3, pending you
+- 593f58f C6: Story-level acceptance (bin/acceptance + forgelib), built by Command Code, verified by OpenCode; 25 new tests
+- 21fd9ca log: C6 recorded; Astra review pending
+- de62def decisions: C6 visible-cap counting, Stage 6 G4 wiring and FAIL handling, pending you; the spec stayed unreadable to the verifier
+- 9bc1f6e backlog: C6 minors — the name guard is not authentication, a second hand-crafted pack would go stale, the G4 hook is a code follow-up
+- 4ecddda log: check-c10's two majors not reproduced at HEAD (a2625d8 already carries the fix; the findings were for .runbook/diff-c10.patch)
+- d6ed944 C6 fix (check-c6 major): record hashes the bytes it read; an edit or delete between the read and the write raises GuardConflict
+- 424eb4f log: check-c6 major fixed
+- f6e9dd4 C12 fix (check-c12 major 2): the pin guard peels annotated tags (^{commit}); red annotated-tag test
+- 8a27258 decisions: the annotated-tag major fixed, promoted from the deferred-small row, pending you
+- bf8f87c C12 fix (check-c12 major 1): the pin guard fails closed once the forge-stable tag exists — a check may escalate itself to required
+- b29cfac decisions: tag-existence keying instead of the checker's target-repo keying, pending you
+- 283097e backlog: the round-2 stage-order major deferred as small, pending you
+- 27b2612 decisions: round-2 stale-pack major called HARD and left open with its fix; stage-order called SMALL, pending you
+- this report
+
+Tests: green at every recorded run — 1226 at C6, 1228 after the record fix, 1229 after the tag-peel fix, 1232 after the fail-closed fix, and 1232 again for tonight's backlog, decisions and report rows; always the one pre-existing skip (test_ui) and the live-config guard clean.
+
+Checkers (all three produced real reports this time): check-c10's two majors were already fixed at HEAD, reproduction green, nothing to do; check-c6's major (record's guard compared the file to itself) fixed in d6ed944 with two red-first tests; check-c12's two majors fixed in f6e9dd4 and bf8f87c, the fail-open fix keyed on the tag existing rather than the checker's target-repo test — recorded pending you.
+
+Astra round 2: two majors, both still open — the step7a fix session had no write permission, so its ready patch never landed. The stale-pack major (an old PASS pack keeps passing after a Story gains a Task or its example wording is edited) is HARD and stays open: bind each pack to digests of the approved examples' text and each Task's revision inside the pack sentinels and refuse on mismatch — the red-first patch is written out in the runbook folder's step7a-fix-build.txt, and your call is needed on one-time re-records of existing packs.
+The stage-order major (the C6 paragraph precedes the step that records the last Task done) is SMALL and deferred to the backlog: merge-safety.md sets the Task done at the merge, the refusal fails closed and names the undone Task, and Stage 6's G4 re-runs the check before sign-off, so nothing releases unverified.
+
+Live run: it ran this time. Judge verdicts C4 PASS, C5 PASS, C7 PASS, C8 PASS — all on the transcript, because the tester's session refused vault writes and nothing was persisted; on the vault alone C7 and C8 would fail, and bin/priorart check was never exercised. C6, C9, C10, C11 and C12 were outside the live run's scope.
+
+Hard blockers still open: the stale-pack major above (fix ready, awaiting your confirmation); the live verdicts are transcript-only, so vault-side evidence for C4-C8 waits for a rerun that persists; and ~/forge-upgrade-prompt.md stayed unreadable to every overnight session, so the C6 and C12 builds were never cross-checked against the spec.
+
+Pending your confirmation: the fifteen rows already marked pending in proposals/overnight-decisions.md (C10's record shape, flags and template_version; the dead-checker and C6 stop/build/verify calls; the C12 build, tag and fail-open calls) plus the two new round-2 triage rows (stale-pack HARD, stage-order SMALL).
