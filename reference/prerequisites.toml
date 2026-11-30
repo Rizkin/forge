@@ -49,6 +49,18 @@ fix = ["Delete <forge repo>/.git/opencode (the repo bin/checks runs from).",
        "Check `git -C <forge repo> status` and the worktree path that was passed to bin/build."]
 
 [[check]]
+id = "live-forge-pinned"
+category = "machine"
+level = "optional"
+for = "agents run the live forge scripts, so the live copy must be the pinned forge-stable commit, not a drifting checkout"
+how = "command"
+run = "the live forge clone (FORGE_LIVE, default the Claude skills install) is clean and its HEAD is the commit the forge-stable tag points to"
+quick = true
+fix = ["Pin it: `git -C <live forge> tag forge-stable <known-good commit>` (creating the forge-stable tag is pending PO confirmation), then `git -C <live forge> checkout forge-stable`.",
+       "If it drifted: `git -C <live forge> status`, commit or stash, and check the pin out again.",
+       "Scripted dogfood runs point FORGE_LIVE at the scratch install instead."]
+
+[[check]]
 id = "no-openrouter-routing"
 category = "machine"
 level = "required"

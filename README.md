@@ -52,7 +52,7 @@ Generated from `reference/prerequisites.toml` (`bin/checks --render-docs`). Requ
 
 - **Required:** `config`, `secrets-file`, `core-bins`, `forge-repo-clean`, `no-openrouter-routing`, `tier1-route`, `gh-auth`, `gh-push`, `ci-read`, `vault-path`, `vault-writable`, `vault-fence`
 - **Required on a project's first use:** `remote`, `ci-workflow`, `no-tracked-secrets`, `tests-on-main`
-- **Optional:** `reviewer-openai`, `reviewer-kimi`, `reviewer-zai`, `reviewer-anthropic`, `tier2-zai`, `tier4-zai`, `tier3-opencode`, `tier3-command-code`, `bubblewrap`, `playwright`, `bun`, `skills-store`, `dataview`, `model-opus`, `local-llm`, `model-haiku`
+- **Optional:** `live-forge-pinned`, `reviewer-openai`, `reviewer-kimi`, `reviewer-zai`, `reviewer-anthropic`, `tier2-zai`, `tier4-zai`, `tier3-opencode`, `tier3-command-code`, `bubblewrap`, `playwright`, `bun`, `skills-store`, `dataview`, `model-opus`, `local-llm`, `model-haiku`
 
 Modes: `bin/checks` picks **full** on a project's first use (no `[projects.<name>]` or no `_checks.md`), else **quick** (under 10 s; live pings at most once per provider per 24 h, cached in `~/.local/state/forge/pings.json`). Results: `Forge/<project>/_checks.md`; fix steps: `Forge/_prerequisites.md`.
 <!-- prerequisites:end -->

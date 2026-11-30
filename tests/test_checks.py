@@ -200,3 +200,54 @@ class NoOpenRouterRouting(unittest.TestCase):
             with mock.patch.object(checks.common, "FORGE", d):
                 r = self.result({"reviewers": {}, "roles": {}})
         self.assertEqual((r["result"], "bin/review" in r["detail"]), ("fail", True))
+
+
+class LiveForgePinned(unittest.TestCase):
+    def live(self, op=None):
+        d = tempfile.mkdtemp(prefix="forge-live-")
+        g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+        g("init", "-q")
+        open(os.path.join(d, "SKILL.md"), "w").write("forge\n")
+        g("add", ".")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pin")
+        if op:
+            op(d, g)
+        return d
+
+    def result(self, d):
+        with mock.patch.object(checks.common, "LIVE_FORGE", d):
+            return checks.c_live_forge_pinned(None)
+
+    def test_pinned_clean_copy_passes(self):
+        d = self.live(lambda d, g: g("tag", "forge-stable"))
+        r = self.result(d)
+        self.assertEqual(r["result"], "pass")
+        self.assertIn("forge-stable", r["detail"])
+
+    def test_drift_from_the_tag_fails(self):
+        def drift(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("changed\n")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drift")
+        r = self.result(self.live(drift))
+        self.assertEqual(r["result"], "fail")
+        self.assertIn("forge-stable", r["detail"])
+
+    def test_dirty_copy_fails(self):
+        def dirty(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("uncommitted\n")
+        r = self.result(self.live(dirty))
+        self.assertEqual(r["result"], "fail")
+        self.assertIn("local edits", r["detail"])
+
+    def test_missing_tag_fails_with_the_pending_decision_hint(self):
+        r = self.result(self.live())
+        self.assertEqual(r["result"], "fail")
+        self.assertIn("pending PO confirmation", r["hint"])
+
+    def test_not_a_clone_fails(self):
+        r = self.result(tempfile.mkdtemp(prefix="forge-live-"))
+        self.assertEqual(r["result"], "fail")
+        self.assertIn("not a git clone", r["detail"])

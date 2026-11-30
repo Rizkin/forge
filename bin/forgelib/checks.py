@@ -294,6 +294,24 @@ def c_forge_repo_clean(ctx):
     return R("fail", "stray .git/opencode marker") if os.path.exists(os.path.join(common.FORGE, ".git", "opencode")) else R("pass", "")
 
 
+def c_live_forge_pinned(ctx):
+    live = common.LIVE_FORGE
+    if not os.path.exists(os.path.join(live, ".git")):
+        return R("fail", f"{live} is not a git clone", "install the live forge as a clone, or point FORGE_LIVE at it")
+    rc, tag, _ = common.sh(["git", "-C", live, "rev-parse", "forge-stable"], timeout=5)
+    if rc != 0:
+        return R("fail", "the forge-stable tag is missing", "pin the live copy: git -C <live forge> tag forge-stable <known-good commit> (tag creation pending PO confirmation)")
+    rc, head, _ = common.sh(["git", "-C", live, "rev-parse", "HEAD"], timeout=5)
+    rc2, dirt, _ = common.sh(["git", "-C", live, "status", "--porcelain"], timeout=5)
+    if rc != 0 or rc2 != 0:
+        return R("fail", "cannot read the live copy's state", f"git -C {live} status")
+    if dirt.strip():
+        return R("fail", f"live copy has local edits: {dirt.strip().splitlines()[0][:60]}", f"git -C {live} status, then commit or stash")
+    if head.strip() != tag.strip():
+        return R("fail", f"live copy is at {head.strip()[:10]}, the forge-stable pin is {tag.strip()[:10]}", f"git -C {live} checkout forge-stable")
+    return R("pass", f"pinned at forge-stable ({head.strip()[:10]})")
+
+
 def _routing_hits(node, path=""):
     if isinstance(node, dict):
         for k, v in node.items():
@@ -643,6 +661,7 @@ IMPL = {
     "tier1-route": c_tier1, "no-openrouter-routing": c_no_openrouter, "gh-auth": c_gh_auth, "gh-push": c_gh_push, "ci-read": c_ci_read,
     "vault-path": c_vault_path, "vault-writable": c_vault_writable, "vault-fence": c_vault_fence,
     "remote": c_remote, "ci-workflow": c_ci_workflow, "no-tracked-secrets": c_no_tracked_secrets, "tests-on-main": c_tests_on_main,
+    "live-forge-pinned": c_live_forge_pinned,
     "reviewer-openai": c_reviewer_openai, "reviewer-kimi": c_reviewer_kimi,
     "reviewer-zai": c_reviewer_zai, "reviewer-anthropic": c_reviewer_anthropic, "tier2-zai": c_tier2,
     "tier4-zai": lambda ctx: c_tier2(ctx, "tier4-zai"),

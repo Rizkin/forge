@@ -4,6 +4,7 @@ FORGE = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__))
 CFG = os.path.expanduser(os.environ.get("FORGE_CONFIG", "~/.config/forge/config.toml"))
 CFG_DIR = os.path.dirname(CFG)
 SECRETS = os.path.expanduser(os.environ.get("FORGE_SECRETS", "~/.config/forge/secrets.env"))
+LIVE_FORGE = os.path.expanduser(os.environ.get("FORGE_LIVE", "~/.claude/skills/forge"))
 
 SKIP_FILES = re.compile(r"(^|/)(\.env(\..*)?|secrets?\.(env|json|ya?ml|toml)|.*\.(pem|key)|id_rsa.*)$")
 EXAMPLE_FILES = re.compile(r"(^|/)\.env\.(example|sample|template|dist)$")
