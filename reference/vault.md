@@ -57,7 +57,7 @@ spend_warning: false # cost_usd > [telemetry].spend_warn_usd; board shows ⚠ $x
 budget_used: "0/3 attempts, 0/60 min, $0.00/$6.00"  # failure budget so far (forgelib/budget.py); counts of same errors, tier escalations and infra fall-throughs appear only when not zero. Cost here is ledger rows only (cost_usd above also counts transcripts)
 last_error_signature: ""  # 16 hex characters: the last failing check's test ids + error type + first message line, noise stripped
 elapsed_min: 0       # ACTIVE minutes (first start to last ledger row, minus idle gaps), the figure max_wall_minutes is checked against
-last_event: ""       # newest ledger row: time, role, outcome
+last_event: ""       # the newest ledger row in plain words, redacted, at most 140 characters: "build attempt 2 failed: test_x · AssertionError: boom". The board's Now section shows it
 # written by a budget stop (bin/build, bin/ralph), not by telemetry: status: blocked, needs_user: true, blocked_reason: "HARD: BUDGET STOP ...",
 # stop_reason: po-decision, and a "## Escalation" section (the stop in at most 10 lines, five options, a recommendation)
 ```

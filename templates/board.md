@@ -1,11 +1,26 @@
 ---
 type: board
 project: PROJECT
-template_version: 3
+template_version: 4
 ---
 # PROJECT board
 
 Queries only. Edit a Task's `status` in its Properties panel and this updates.
+
+## Now
+One line per Task that is doing or blocked: stage, budget used, active minutes, the last event in plain words. **BLOCKED: needs your decision** means the failure budget stopped it and only you can move it on (the Task note has the options). Blank parts are Tasks that have not written telemetry yet.
+```dataviewjs
+const P = "PROJECT";
+const t = dv.pages(`"Forge/${P}"`).where(p => p.type === "task" && (p.status === "doing" || p.status === "blocked")).sort(p => p.file.name);
+const line = p => {
+  const parts = [p.file.link, p.stage != null ? "stage " + p.stage : "", p.budget_used ? String(p.budget_used) : "",
+    p.elapsed_min != null ? p.elapsed_min + " min elapsed" : "", p.last_event ? "last: " + p.last_event : ""];
+  if (p.status === "blocked") parts.push(p.needs_user ? "**BLOCKED: needs your decision**" : "blocked: " + (p.blocked_reason ?? ("waits on " + (p.blocked_by ?? []).join(", "))));
+  return parts.filter(Boolean).join(" · ");
+};
+if (t.length) dv.list(t.map(line).values);
+else dv.paragraph("Nothing is running or blocked.");
+```
 
 ## Summary
 ```dataviewjs

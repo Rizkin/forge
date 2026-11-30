@@ -55,8 +55,7 @@ def budget_fields(cfg, calls, events, meta=None):
         rows = [c for c in calls if c.get("ts")]
         m = budget.measure(rows, events, meta or {})
         lim = budget.defaults(cfg)
-        last = max((r for r in [*rows, *events] if r.get("ts")), key=lambda r: r["ts"], default=None)
-        ev = f"{last['ts']} {last.get('role') or last.get('phase') or ''} {last.get('outcome', '')}".strip() if last else ""
+        ev = budget.plain_event(budget.latest([*rows, *events]))
         return {"budget_used": budget.used_text(m, lim), "last_error_signature": m["last_sig"], "elapsed_min": m["minutes"], "last_event": ev}
     except Exception as ex:
         common.log_error("render.budget_fields", ex)

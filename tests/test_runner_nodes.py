@@ -57,6 +57,8 @@ def tools(d):
         open(D + "/build.argv", "a").write(json.dumps(a) + "\\n")
         n = len(open(D + "/build.argv").read().splitlines())
         print("builder_family: fakefam", file=sys.stderr)
+        if os.path.exists(D + "/build.standup"):
+            print("standup: " + open(D + "/build.standup").read().strip(), file=sys.stderr)
         exits = open(D + "/build.exits").read().split() if os.path.exists(D + "/build.exits") else []
         code = int(exits[min(n - 1, len(exits) - 1)]) if exits else 0
         if os.path.exists(D + "/build.request"):
@@ -661,6 +663,16 @@ class FixCap(Case):
         os.remove(os.path.join(self.d, "build.refuse.fix"))
         self.decide("approve")
         self.assertEqual(self.st.stage, "Ready", self.st.stop_reason)
+
+    def test_the_standup_line_bin_build_printed_reaches_the_lane_log(self):
+        import contextlib, io
+        put(self.d, "build.standup", "T-9 · stage build · 2/3 attempts · crossed 50% of attempts")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.run_()
+        lines = [l for l in out.getvalue().splitlines() if "crossed 50% of attempts" in l]
+        self.assertEqual(len(lines), 1, out.getvalue())
+        self.assertTrue(lines[0].startswith("standup: T-9"), lines)
 
     def test_a_budget_stop_is_a_gate_in_an_orchestration_run_and_never_a_second_try(self):
         put(self.d, "build.budget", "1")

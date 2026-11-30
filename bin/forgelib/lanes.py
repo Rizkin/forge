@@ -296,6 +296,7 @@ class Lanes:
         self.gate_cache = {}  # task id -> (time, result)
         self.lane_states = {}  # lane number -> (status, task, reason): what was last emitted
         self.status_lines = {}  # task id -> ([stage, fix round], line)
+        self.now_lines = {}  # task id -> ((ledger mtime, size, needs_user), standup line)
         self.last_status, self.draining, self.doc = 0.0, False, None
         self.llm_loop, self.last_llm_loop = llm_loop, -LLM_LOOP_S
         s = common.read_json(os.path.join(self.dir, "state.json"), {})
@@ -1014,6 +1015,9 @@ class Lanes:
         budget = 2  # chore calls per pass: a slow local model must not stall the scheduler
         for tid, r in sorted(self.lanes.items(), key=lambda kv: kv[1]["lane"]):
             lines.append(f"lane{r['lane']}: {tid} (tier {r['tier']}) running")
+            now = self.now_line(tid, r, tasks.get(tid) or {}, force)
+            if now:
+                lines.append(f"now {tid}: {now}")
             line, budget = self.status_line(tid, budget)
             if line:
                 lines.append(f"status {tid}: {line}")
@@ -1029,6 +1033,22 @@ class Lanes:
         self._status_text = text
         common.vault_write(self.cfg, self.status_rel, text)
         return True
+
+    def now_line(self, tid, lane, task, force):
+        """C3: the standup line for a running Task (budget.now_line). Made again when its ledger changes or on a forced write, never every tick, so the
+        elapsed minutes do not rewrite the status note each minute. Fail-open: "" when it cannot be made."""
+        try:
+            st = os.stat(ledger.path(self.project, tid))
+            key = (st.st_mtime_ns, st.st_size, bool(task.get("needs_user")))
+        except OSError:
+            key = None
+        have = self.now_lines.get(tid)
+        if have and have[0] == key and not force:
+            return have[1]
+        line = budget.now_line(self.project, tid, cfg=self.cfg, tier=lane.get("tier"), stage=(task.get("fm") or {}).get("stage"),
+                               needs_user=bool(task.get("needs_user")))
+        self.now_lines[tid] = (key, line)
+        return line
 
     def status_line(self, tid, budget):
         """(one line about a running Task, remaining chore budget). The line is made once per (stage, fix round) and kept."""

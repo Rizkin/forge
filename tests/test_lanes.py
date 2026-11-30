@@ -932,6 +932,25 @@ class Status(Case):
         self.assertIn("refused: T-2:", s)
         self.assertIn("## Needs you\n- T-3: HARD: the gate failed", s)
 
+    def test_the_status_note_has_a_now_line_per_running_task_from_the_ledger(self):
+        from forgelib import ledger
+        self.add("T-1")
+        for att in (1, 2):
+            ledger.log("build", "builder:tier2", "cli:claude", "m", {"in": 1, "out": 1, "exact": True}, outcome="fail", project="p", task="T-1",
+                       attempt=att, att_type="build" if att == 1 else "retry", sig=f"{att:016x}", err="test_x · AssertionError: boom")
+        self.lanes()
+        self.tick()
+        now = [l for l in self.status_text().splitlines() if l.startswith("now T-1:")]
+        self.assertEqual(len(now), 1, self.status_text())
+        for want in ("2/3 attempts", "last: build attempt 2 failed: test_x"):
+            self.assertIn(want, now[0])
+
+    def test_a_task_with_no_ledger_does_not_stop_the_status_note(self):
+        self.add("T-1")
+        self.lanes()
+        self.tick()
+        self.assertIn("lane1: T-1 (tier 2) running", self.status_text())
+
     def test_no_needs_you_section_when_nobody_is_needed(self):
         self.add("T-1")
         self.lanes()

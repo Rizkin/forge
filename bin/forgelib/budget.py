@@ -408,6 +408,109 @@ def line(project, task, phase, attempt, tier=None):
         return ""
 
 
+# --- C3: the standup line ----------------------------------------------------------------------------------------------------------------
+
+LEVELS = (50, 100)  # the percentages of a budget at which the line is printed
+STANDUP = "standup: "  # first words of the line on stderr; the runner copies it to the lane log, like MARK
+_OUTCOME = {"pass": "passed", "fail": "failed", "error": "errored", "resumed": "resumed",
+            "fallthrough": "moved to another route (quota, rate limit or outage)"}
+
+
+def _dims(m, lim):
+    """(name, used, cap) for every budget. One same-error occurrence is not "used" (a repeat is what the limit counts, as in used_text)."""
+    return [("attempts", m["attempts"], lim["max_attempts"]),
+            ("same error", m["identical"] if m["identical"] > 1 else 0, lim["max_identical_errors"]),
+            ("tier escalations", m["tier_escalations"], lim["max_tier_escalations"]),
+            ("infra fall-throughs", m["infra"], lim["max_infra_fallthroughs"]),
+            ("minutes", m["minutes"], lim["max_wall_minutes"]),
+            ("cost", m["cost"], lim["max_cost_usd"])]
+
+
+def crossings(before, after, lim):
+    """[(budget name, 50 or 100)] for each budget that went from under a line (before) to at or over it (after), the highest line only: a
+    jump past both says 100 once. Pure: the caller decides what "before" is, so the same crossing is never printed twice."""
+    out = []
+    for (name, b, cap), (_, a, _) in zip(_dims(before, lim), _dims(after, lim)):
+        hit = [lv for lv in LEVELS if b * 100 < lv * cap <= a * 100]
+        if hit:
+            out.append((name, max(hit)))
+    return out
+
+
+def latest(rows):
+    """The newest ledger row. Stamps have one-second resolution, so a tie goes to the row written later (file order)."""
+    return max(((r.get("ts"), i, r) for i, r in enumerate(rows) if r.get("ts")), key=lambda x: (x[0], x[1]), default=(None, 0, None))[2]
+
+
+def plain_event(row):
+    """A ledger row in plain words for the last-event slot: "build attempt 2 failed: test_x · AssertionError: boom". Redacted, at most 140 chars."""
+    if not row:
+        return ""
+    if row.get("kind") == "event":
+        text = f"{row.get('role') or row.get('phase') or 'event'}: {row.get('reason') or row.get('outcome') or ''}"
+    else:
+        out = str(row.get("outcome") or "")
+        text = f"{row.get('phase') or '?'} attempt {row.get('attempt') or 1} {_OUTCOME.get(out, out)}"
+        tail = row.get("err") or row.get("reason") or ""
+        text += f": {tail}" if tail else ""
+    return common.redact(" ".join(text.split()), 140)
+
+
+def standup(task, stage, m, lim, last="", needs_user=False, crossed=()):
+    """The one-line standup for a Task: id, stage, budget used, elapsed time, last event, BLOCKED when it waits for the PO, and which lines it
+    just crossed. Plain words, no newline."""
+    st = f"stage {stage}" if str(stage).isdigit() else str(stage or "?")
+    parts = [str(task), st, used_text(m, lim), f"{m['minutes']} min elapsed"]
+    if last:
+        parts.append("last: " + last)
+    if needs_user:
+        parts.append("BLOCKED: needs your decision")
+    if crossed:
+        parts.append("crossed " + ", ".join(f"{p}% of {n}" for n, p in crossed))
+    return " · ".join(parts)
+
+
+def now_line(project, task, cfg=None, tier=None, stage=None, needs_user=False, crossed=()):
+    """standup() for a Task from its ledger and meta.json; "" when it cannot be made (fail-open: telemetry never stops work)."""
+    try:
+        rows = ledger.read(project, task)
+        calls, events = [c for c in rows if c.get("kind", "call") == "call"], [c for c in rows if c.get("kind") == "event"]
+        m = measure(calls, events, common.read_json(_meta(project, task), {}))
+        lim = defaults(common.load_cfg() if cfg is None else cfg, tier)
+        return standup(task, stage, m, lim, plain_event(latest(rows)), needs_user, crossed)
+    except Exception as ex:
+        common.log_error("budget.now_line", ex)
+        return ""
+
+
+def crossed_line(project, task, phase, attempt, tier=None):
+    """The standup line for the attempt that has just ended, when it crossed 50% or 100% of a budget (else ""). "Before" is the Task without
+    this attempt's rows (measure's skip), so a fall-through chain or a ralph chain crosses a line once. Fail-open."""
+    try:
+        rows = ledger.read(project, task)
+        calls, events = [c for c in rows if c.get("kind", "call") == "call"], [c for c in rows if c.get("kind") == "event"]
+        meta = common.read_json(_meta(project, task), {})
+        lim = defaults(common.load_cfg(), tier)
+        hit = crossings(measure(calls, events, meta, skip=(phase, attempt)), measure(calls, events, meta), lim)
+        return now_line(project, task, tier=tier, stage=note_stage(project, task, phase), crossed=hit) if hit else ""
+    except Exception as ex:
+        common.log_error("budget.crossed_line", ex)
+        return ""
+
+
+def note_stage(project, task, default=None):
+    """The Task note's `stage` (what the board shows), else `default`. Fail-open."""
+    try:
+        from . import render, vault
+        cfg = common.load_cfg()
+        path = render.note_path(cfg, project, task)
+        stage = vault.read_note(path)[0].get("stage") if path else None
+        return stage if stage not in (None, "") else default
+    except Exception as ex:
+        common.log_error("budget.note_stage", ex)
+        return default
+
+
 def halt(project, task, text):
     """Put a budget stop in the Task note: status blocked, needs_user true (the scheduler stops that Task only), stop_reason po-decision, the
     block under `## Escalation`, and a loop event for the Failures section. Fail-open: a vault that is down does not turn a stop into a run."""

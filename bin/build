@@ -556,6 +556,9 @@ def main():
                        output=ledger.text_of(troute, out_text), outcome=outcome, reason=reason, att_type=kind, sig=sig, err=err, changed=changed, **tele)
             if outcome in ("pass", "fail", "error") and not a.dry:
                 print(budget.line(tproject, ttask, tphase, attempt, btier), file=sys.stderr)
+                standup = budget.crossed_line(tproject, ttask, tphase, attempt, btier)  # C3: only on the attempt that crosses 50% or 100%
+                if standup:
+                    print(budget.STANDUP + standup, file=sys.stderr)
         except Exception as ex:
             common.log_error("build.record", ex)
 

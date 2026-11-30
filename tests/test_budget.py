@@ -414,5 +414,133 @@ class ChangeBeforeRetry(unittest.TestCase):
         self.assertEqual(code, "tier_escalations")
 
 
+def counts(**kw):
+    base = {"attempts": 0, "tier_escalations": 0, "infra": 0, "identical": 0, "cost": 0.0, "minutes": 0}
+    base.update(kw)
+    return base
+
+
+class Standup(unittest.TestCase):
+    """C3: one plain line per active Task (id, stage, budget used, elapsed, last event), printed when a Task crosses 50% or 100% of a budget."""
+
+    def setUp(self):
+        write_cfg()
+        from forgelib import budget
+        self.lim = budget.defaults({}, 2)
+
+    def test_two_of_three_attempts_crosses_50_and_the_third_crosses_100(self):
+        from forgelib import budget
+        self.assertEqual(budget.crossings(counts(attempts=1), counts(attempts=2), self.lim), [("attempts", 50)])
+        self.assertEqual(budget.crossings(counts(attempts=2), counts(attempts=3), self.lim), [("attempts", 100)])
+
+    def test_nothing_new_is_nothing_to_print(self):
+        from forgelib import budget
+        self.assertEqual(budget.crossings(counts(attempts=2), counts(attempts=2), self.lim), [])
+        self.assertEqual(budget.crossings(counts(attempts=0), counts(attempts=1), self.lim), [])  # 1 of 3 is 33%
+
+    def test_a_jump_past_both_lines_says_100_once(self):
+        from forgelib import budget
+        self.assertEqual(budget.crossings(counts(cost=0.5), counts(cost=7.0), self.lim), [("cost", 100)])
+
+    def test_every_budget_is_watched_not_only_attempts(self):
+        from forgelib import budget
+        self.assertEqual(budget.crossings(counts(cost=2.9), counts(cost=3.1), self.lim), [("cost", 50)])
+        self.assertEqual(budget.crossings(counts(minutes=29), counts(minutes=31), self.lim), [("minutes", 50)])
+        self.assertEqual(budget.crossings(counts(identical=0), counts(identical=1), self.lim), [])  # one failure is not yet a repeat
+        self.assertEqual(budget.crossings(counts(identical=1), counts(identical=2), self.lim), [("same error", 100)])
+        self.assertEqual(budget.crossings(counts(infra=0), counts(infra=1), self.lim), [("infra fall-throughs", 50)])
+        self.assertEqual(budget.crossings(counts(), counts(tier_escalations=1), self.lim), [("tier escalations", 100)])
+
+    def test_the_line_names_the_task_stage_budget_elapsed_and_last_event(self):
+        from forgelib import budget
+        m = counts(attempts=2, minutes=31, cost=2.1)
+        line = budget.standup("T-s1", "4", m, self.lim, "build attempt 2 failed: test_x · AssertionError: boom")
+        for want in ("T-s1", "stage 4", "2/3 attempts", "31/60 min", "$2.10/$6.00", "31 min elapsed", "last: build attempt 2 failed: test_x · AssertionError: boom"):
+            self.assertIn(want, line)
+        self.assertNotIn("BLOCKED", line)
+        self.assertNotIn("\n", line)
+
+    def test_a_task_waiting_for_the_po_says_so(self):
+        from forgelib import budget
+        line = budget.standup("T-s1", "build", counts(attempts=3), self.lim, "build attempt 3 failed", needs_user=True)
+        self.assertIn("BLOCKED: needs your decision", line)
+        self.assertIn("build", line)
+
+    def test_the_last_event_is_plain_words_and_redacted(self):
+        from forgelib import budget
+        row = {"kind": "call", "phase": "build", "attempt": 2, "role": "builder:tier2", "outcome": "fail", "err": "test_x · AssertionError: boom"}
+        self.assertEqual(budget.plain_event(row), "build attempt 2 failed: test_x · AssertionError: boom")
+        row = {"kind": "call", "phase": "build", "attempt": 1, "role": "builder:tier3:opencode", "outcome": "fallthrough", "reason": "429 quota"}
+        self.assertIn("another route", budget.plain_event(row))
+        self.assertNotIn("fallthrough", budget.plain_event(row))
+        self.assertEqual(budget.plain_event({"kind": "event", "phase": "build", "role": "budget", "outcome": "fail", "reason": "BUDGET STOP (the same error 2 times)"}),
+                         "budget: BUDGET STOP (the same error 2 times)")
+        secret = dict(row, outcome="fail", reason="", err="token sk-ant-api03-" + "A" * 40 + " rejected")
+        self.assertNotIn("sk-ant", budget.plain_event(secret))
+        self.assertLessEqual(len(budget.plain_event(dict(row, outcome="fail", err="x" * 500))), 140)
+
+    def test_the_note_carries_elapsed_minutes_and_a_plain_last_event(self):
+        from forgelib import render
+        task = "T-s2"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "err": "test_x · AssertionError: boom", "att_type": "build"}),
+                    (2, "fail", {"sig": "b" * 16, "err": "test_y · KeyError: k", "att_type": "retry"})])
+        calls, events, meta = render.collect({}, "bo", task, with_transcript=False)
+        s = render.summary({}, calls, events, meta=meta)
+        self.assertEqual(s["last_event"], "build attempt 2 failed: test_y · KeyError: k")
+        self.assertIsInstance(s["elapsed_min"], int)
+        self.assertTrue(s["budget_used"].startswith("2/3 attempts"), s["budget_used"])
+
+    def test_telemetry_show_prints_the_line_for_the_task(self):
+        task = "T-s3"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "err": "test_x · AssertionError: boom", "att_type": "build"}),
+                    (2, "fail", {"sig": "b" * 16, "err": "test_y · KeyError: k", "att_type": "retry"})])
+        env = dict(os.environ)
+        for k in CLEAN:
+            env.pop(k, None)
+        proc = subprocess.run([sys.executable, os.path.join(BIN, "telemetry"), "show", "--project", "bo", "--task", task],
+                              capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        first = proc.stdout.splitlines()[0]
+        for want in (task, "2/3 attempts", "last: build attempt 2 failed"):
+            self.assertIn(want, first)
+        self.assertIn('"attempts"', proc.stdout)  # the totals JSON still follows
+
+    def test_the_vault_ui_gets_the_new_fields(self):
+        from forgelib import uidata
+        for f in ("budget_used", "elapsed_min", "last_event", "last_error_signature"):
+            self.assertIn(f, uidata.TELEMETRY)
+
+
+class StandupBuild(unittest.TestCase):
+    """The terminal: bin/build prints the line on the attempt that crosses a line, and not on the others."""
+
+    def setUp(self):
+        write_cfg()
+        self.helper = Build("run_build")
+
+    def check(self, n):
+        return f'echo "FAILED tests/t.py::test_{n} - AssertionError: boom {n}"; exit 1'
+
+    def run3(self, task):
+        out = []
+        for n in (1, 2, 3):
+            extra = ["--changed", f"added context: note number {n}"] if n > 1 else []
+            proc, _ = self.helper.run_build(task, [{"result": "ok"}], "--check", self.check(n), *extra)
+            out.append(proc.stderr)
+        return out
+
+    def test_the_second_of_three_attempts_prints_the_50_percent_line_and_the_first_prints_none(self):
+        task = "T-s4"
+        note(task)
+        first, second, third = self.run3(task)
+        self.assertNotIn("standup:", first)
+        line = next(l for l in second.splitlines() if l.startswith("standup:"))
+        for want in (task, "2/3 attempts", "crossed 50% of attempts"):
+            self.assertIn(want, line)
+        line = next(l for l in third.splitlines() if l.startswith("standup:"))
+        self.assertIn("crossed 100% of attempts", line)
+        self.assertIn("3/3 attempts", line)
+
+
 if __name__ == "__main__":
     unittest.main()

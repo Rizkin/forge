@@ -511,6 +511,9 @@ class Runner(NodesMixin):
         if m:
             st.builder_family = m.group(1)
         st.build_outcome = BUILD_EXIT.get(r.code, f"exit{r.code}")
+        for l in err.splitlines():  # C3: the standup line bin/build prints at 50% and 100% of a budget goes to the lane log (this run's stdout)
+            if l.startswith(budget.STANDUP):
+                print(common.redact(l, 400), flush=True)
         if budget.MARK in err:  # bin/build refused on the failure budget and wrote the stop into the Task note (budget.halt)
             first = (budget.from_stderr(err).splitlines() or [budget.MARK])[0]
             return self.hard_stop(first) if st.orch else self.stop(first)

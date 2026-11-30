@@ -16,7 +16,7 @@ Ledger: ~/.local/state/forge/usage/<project>/<task>.jsonl. Errors: ~/.local/stat
 """
 import argparse, json, os, subprocess, sys, threading, uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, ledger, prices, render, views
+from forgelib import budget as budgetlib, common, ledger, prices, render, views
 from forgelib import events as evlib
 
 HERE = os.path.abspath(__file__)
@@ -165,8 +165,11 @@ def main():
         if project == "_adhoc" and not a.task:
             print("telemetry: no current Task (it ended?); pass --project P --task T")
             return
-        calls, events, _ = render.collect(cfg, project, task)
-        print(json.dumps(render.summary(cfg, calls, events)))
+        calls, events, meta = render.collect(cfg, project, task)
+        line = within(budget, budgetlib.now_line, project, task, cfg, None, budgetlib.note_stage(project, task))  # C3: the standup line first
+        if line:
+            print(line)
+        print(json.dumps(render.summary(cfg, calls, events, meta)))
     else:
         ap.error(f"unknown command {a.cmd}")
 

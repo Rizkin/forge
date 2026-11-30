@@ -165,12 +165,12 @@ class Board(unittest.TestCase):
         self.assertIn("p/_board.md", done, done)
         board = open(os.path.join(self.proj, "_board.md")).read()
         self.assertIn("outcome review due", board)
-        self.assertIn("template_version: 3", board)
+        self.assertIn("template_version: 4", board)
         self.assertIn('const P = "p"', board)
 
     def test_the_template_promises_the_due_line_under_the_version_it_upgrades_to(self):
         text = open(BOARD).read()
-        self.assertIn("template_version: 3", text)
+        self.assertIn("template_version: 4", text)
         self.assertIn("outcome review due", text)
 
 
