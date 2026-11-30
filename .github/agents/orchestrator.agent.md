@@ -35,8 +35,9 @@ Fallback, only if a forge script cannot do it (check --help for flags first):
 - Claude: `claude -p "<brief>" --model opus` or `--model sonnet`
 - ChatGPT: `codex exec "<brief>"` (read-only for reviews)
 - OpenCode: `opencode run -m opencode-go/<model> "<brief>"`
-- GLM and Command Code: never call directly; they need forge's key handling
-  and sandbox. If forge cannot reach them, stop and tell me.
+- GLM: reached through `~/bin/claude-zai`, forge's own Z.ai setup.
+- Command Code: never call directly; it needs forge's key handling and
+  sandbox. If forge cannot reach it, stop and tell me.
 
 ## Routing
 1. Thinking first: if a task needs a plan, spec, design or diagnosis, send it
