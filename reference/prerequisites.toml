@@ -43,10 +43,10 @@ category = "machine"
 level = "required"
 for = "builders must never run inside the forge repo"
 how = "exists"
-run = "no stray opencode marker at ~/.claude/skills/forge/.git/opencode"
+run = "no stray opencode marker at <forge repo>/.git/opencode (the repo bin/checks runs from)"
 quick = true
-fix = ["Delete ~/.claude/skills/forge/.git/opencode.",
-       "Check `git -C ~/.claude/skills/forge status` and the worktree path that was passed to bin/build."]
+fix = ["Delete <forge repo>/.git/opencode (the repo bin/checks runs from).",
+       "Check `git -C <forge repo> status` and the worktree path that was passed to bin/build."]
 
 [[check]]
 id = "no-openrouter-routing"
