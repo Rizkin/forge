@@ -40,3 +40,8 @@
 ## bin/review
 - `--base` defaults to `main`, but this repo's main branch is `master`.
 - It reviews only `git diff BASE...HEAD`; it cannot review plain text (a pasted diff or a document) without a diff.
+
+## C6 acceptance: build and verify minors (pending PO confirmation 2026-11-30)
+- `bin/forgelib/acceptance.py`: the "never the builder" guard is a name check on the pack's `by` field (`verifier` required, `builder`/`tier N` refused), not authentication; Stage 5's "a fresh verifier — never the builder" is the real enforcement.
+- `bin/forgelib/acceptance.py`: `_replace` swaps only the first sentinel pair, so a hand-crafted Story note holding two packs keeps a second stale pack that `check` ignores (it reads only the first block); `record` itself always leaves exactly one.
+- `bin/signoff`: G4 still checks only the sign-off record; the Story acceptance pack is enforced by the Stage 6 sequence (`bin/acceptance check` before `bin/signoff`), so hook it into code once a release script exists, like the C9 G4 row above.
