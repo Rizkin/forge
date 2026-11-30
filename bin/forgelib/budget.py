@@ -158,13 +158,15 @@ def _attempts(calls, skip=None):
     att, infra = {}, set()
     for c in sorted(builder, key=lambda r: r.get("ts") or ""):
         key = (c.get("phase"), c.get("attempt"))
-        if key == skip:
-            continue
         t = kind_of(c)
-        if t == "infra":
+        if t == "infra":  # counted even for the running attempt: a fall-through chain shares one attempt, and its cap is on the chain
             infra.add((c.get("ts"), c.get("phase"), c.get("attempt"), c.get("role"), c.get("outcome"), c.get("reason")))
             continue
+        if key == skip:
+            continue
         e = att.setdefault(key, {"type": t, "sig": "", "err": "", "tier": _tier_of(c), "changed": "", "ts": c.get("ts")})
+        if _tier_of(c):
+            e["tier"] = _tier_of(c)  # the latest row's tier: a bin/ralph takeover ends the attempt on a different tier than it began
         if t == "tier_esc":
             e["type"] = "tier_esc"
         for f in ("sig", "err", "changed"):

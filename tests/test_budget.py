@@ -214,6 +214,29 @@ class Refusal(unittest.TestCase):
                     (3, "fallthrough", {"att_type": "infra"}), (3, "fail", {"sig": "c" * 16, "att_type": "retry"})])
         self.assertIsNone(self.gate(task, 3, tier=2, att_type="retry"))  # a fall-through or ralph chain re-executing attempt 3
 
+    def test_fall_throughs_inside_one_attempt_count_toward_the_infra_cap(self):
+        # Astra C1 major 1: the running attempt's own infra rows were skipped, so a chain of quota fall-throughs never reached the cap
+        task = "T-b12"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "att_type": "build"}),
+                    (2, "fallthrough", {"att_type": "infra", "role": "builder:tier3:opencode"}),
+                    (2, "fallthrough", {"att_type": "infra", "role": "builder:tier3:command-code"})])
+        why = self.gate(task, 2, tier=3, att_type="retry")
+        self.assertTrue(why and "fall-through" in why.splitlines()[0], why)
+
+    def test_one_fall_through_inside_the_attempt_still_runs(self):
+        task = "T-b13"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "att_type": "build"}), (2, "fallthrough", {"att_type": "infra"})])
+        self.assertIsNone(self.gate(task, 2, tier=3, att_type="retry"))
+
+    def test_a_ralph_takeover_on_a_stronger_tier_is_not_a_second_escalation(self):
+        # Astra C1 major 2: the attempt kept its first row's tier (4), so the next tier-2 run looked like another escalation
+        task = "T-b14"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "att_type": "build", "role": "builder:tier4"}),
+                    (1, "fail", {"sig": "b" * 16, "att_type": "tier_esc", "role": "builder:tier2"})])
+        from forgelib import budget
+        self.assertEqual(budget.attempt_type("bo", task, "build", 2, 2), "retry")
+        self.assertIsNone(self.gate(task, 2, tier=2, att_type="retry"))
+
     def test_a_bad_budget_config_refuses_the_run(self):
         write_cfg("[budget]\nmax_attemps = 3\n")
         why = self.gate("T-b7", 1, tier=2)
