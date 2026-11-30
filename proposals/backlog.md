@@ -10,6 +10,31 @@
 - `stages/2-specify.md`: the 3-line `**Prior art:**` block on `new_capability: yes` is not budgeted against the Task's 25-visible-line cap. Deferred by product owner 2026-11-30.
 - `tests/test_priorart.py`: no tests for a URL in a failed reason, an empty query, an ignored undeclared section, or the hash changing on capabilities or skill_work; the CLI tests use `/tmp`, not `~/scratch/forge-testbed`, and never clean up. Deferred by product owner 2026-11-30.
 
+## C8 brief: review minors (Opus review of e61070a, 2026-11-30)
+- `bin/forgelib/brief.py`: only a value that is wholly `<...>` counts as unfilled. A partly edited value (`free <tier>`) or filler (`TBD`, `..`, `1. none; 2. none; 3. none`) passes.
+- `bin/forgelib/brief.py`: the third risk group takes everything after `3.`, so five risks pass as three.
+- `bin/forgelib/brief.py`: the one-sentence rule refuses an outcome with an abbreviation (`e.g. by tag`, `Mr. Smith`).
+- `bin/forgelib/brief.py`: a `;` inside a constraint value (`privacy: local only; no telemetry`) is refused, and the message does not say the `;` is the cause.
+- `bin/forgelib/priorart.py`: the brief joins the G1 hash, so any Epic approved under C7 needs a Brief and a new G1. C7 is not shipped, so no live Epic is affected, but the refusal still says "prior art changed" when the brief changed.
+- `tests/test_priorart.py`: the brief-changed build test asserts gate_epic's fixed prefix, which any refusal prints, not the hash mismatch.
+
+## C11 decision rights: review minors (Opus review of 983e1c4, 2026-11-30)
+- `bin/build` Command Code path: the obs span closes as `pass` on rc 0 before the change-request check records `fail`.
+- `bin/build` Command Code path: an out-of-scope write exits 1 first, so a change request in the same reply is dropped without a word.
+- `bin/forgelib/rights.py`: a marker line anywhere in the reply counts, which is looser than "ends with"; the marker is case-sensitive (`Change request:` is missed).
+- `bin/runner`: approving the hard stop reruns the same brief, so the builder will likely ask again unless the user edits it.
+- A change request in a fix round writes a ledger `fail` with that round's attempt, so it uses up a fix round.
+- `bin/ralph`: on 78 the iteration span stays open until `obs_end` closes it as `error`; the step outcome is `fail`, not its own value.
+- `stages/4-build.md` says to copy the stderr line into `blocked_reason`; the runner writes its own wording. Harmless.
+- `bin/forgelib/rights.py` (round 2): a null slot with a reason still counts as a request (`CHANGE REQUEST: none (all within scope)`, `nothing to change`).
+- Test gaps: no end-to-end test of the opencode path (text parts now joined with newlines for the marker) or of `bin/ralph` exiting 78 (it needs the Z.ai secret).
+
+## C9 sign-off: G4 enforcement (PO 2026-11-30)
+- G4 runs only when Stage 6 calls bin/signoff; hook it into any release or deploy script once one exists.
+
+## Overnight allow rules (PO 2026-11-30)
+- The overnight allow rule FORGE_CONFIG=/home/rizwa/scratch/* had a * in a variable's value; use exact values next time.
+
 ## bin/review
 - `--base` defaults to `main`, but this repo's main branch is `master`.
 - It reviews only `git diff BASE...HEAD`; it cannot review plain text (a pasted diff or a document) without a diff.
