@@ -54,7 +54,7 @@ category = "machine"
 level = "optional"
 for = "agents run the live forge scripts, so the live copy must be the pinned forge-stable commit, not a drifting checkout"
 how = "command"
-run = "the live forge clone (FORGE_LIVE, default the Claude skills install) is clean and its HEAD is the commit the forge-stable tag points to"
+run = "the live forge clone (FORGE_LIVE, default the Claude skills install) is clean and its HEAD is the commit the forge-stable tag points to; a missing tag only warns (the pin is still pending the PO's forge-stable tag), but once the tag exists the check escalates to required and drift, local edits or an unreadable copy block"
 quick = true
 fix = ["Pin it: `git -C <live forge> tag forge-stable <known-good commit>` (creating the forge-stable tag is pending PO confirmation), then `git -C <live forge> checkout forge-stable`.",
        "If it drifted: `git -C <live forge> status`, commit or stash, and check the pin out again.",

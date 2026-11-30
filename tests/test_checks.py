@@ -46,6 +46,11 @@ class Runner(unittest.TestCase):
         r = self.run_with([("opt", "optional", "provider")], {"opt": lambda c: checks.R("fail", "down")})
         self.assertEqual(checks.status(r)[0], "amber")
 
+    def test_a_check_may_escalate_itself_to_required_and_then_blocks(self):
+        r = self.run_with([("opt", "optional", "machine")], {"opt": lambda c: checks.R("fail", "down", level="required")})
+        self.assertEqual(checks.status(r)[:2], ("red", ["opt"]))
+        self.assertEqual(r["opt"]["level"], "required")
+
     def test_required_failure_blocks(self):
         r = self.run_with([("req", "required", "machine"), ("opt", "optional", "machine")],
                           {"req": lambda c: checks.R("fail", "no"), "opt": lambda c: checks.R("pass")})
@@ -218,6 +223,12 @@ class LiveForgePinned(unittest.TestCase):
         with mock.patch.object(checks.common, "LIVE_FORGE", d):
             return checks.c_live_forge_pinned(None)
 
+    def run_one(self, d):
+        from types import SimpleNamespace
+        with mock.patch.object(checks.common, "LIVE_FORGE", d):
+            results, _ = checks.run(SimpleNamespace(cfg={}, mode="full", project=None), only={"live-forge-pinned"})
+        return results
+
     def test_pinned_clean_copy_passes(self):
         d = self.live(lambda d, g: g("tag", "forge-stable"))
         r = self.result(d)
@@ -256,3 +267,18 @@ class LiveForgePinned(unittest.TestCase):
         r = self.result(tempfile.mkdtemp(prefix="forge-live-"))
         self.assertEqual(r["result"], "fail")
         self.assertIn("not a git clone", r["detail"])
+
+    def test_a_drift_from_a_real_pin_blocks_preflight(self):
+        def drift(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("changed\n")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drift")
+        r = self.run_one(self.live(drift))
+        self.assertEqual(checks.status(r)[:2], ("red", ["live-forge-pinned"]))
+        self.assertEqual(r["live-forge-pinned"]["level"], "required")
+
+    def test_without_the_tag_it_only_warns_until_the_po_pins(self):
+        r = self.run_one(self.live())
+        self.assertEqual(r["live-forge-pinned"]["result"], "warn")
+        self.assertEqual(checks.status(r), ("amber", [], ["live-forge-pinned"]))
