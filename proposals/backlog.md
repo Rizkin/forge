@@ -60,3 +60,7 @@
 - Call: SMALL, not HARD. The guard exists so a Task cannot break the tool that runs it. A separate clone has its own files and its own git data, so editing it cannot touch the running or pinned copy; the unsafe case (running copy is the target) is still caught, and a run from the pinned copy already satisfies "use the pinned copy". The cost is a missed refusal or warning for an unusual setup, not lost data or a wrongly allowed irreversible action.
 - Fix when confirmed: also match a target whose root commit(s) equal the live copy's (`git rev-list --max-parents=0 HEAD`), red first with a test that uses `git clone`; and correct the docstring if not built.
 - This is the last review of the C6 fixes (PO: no more rounds); nothing was changed in code.
+
+## Astra v2-fixes majors fixes: minors (2026-11-30, not reviewed)
+- `bin/forgelib/stack.py`: the legacy skew window (-2..+30 s) is a judgement call; a master service started under heavy load more than 30 s before its record was written would stay unreadable (down would not stop it) and need a manual kill.
+- `bin/forgelib/lanes.py`: launch() and start() now both check free_lane(tid); the duplicate check in launch() could go, but it also gates fresh Tasks before tier_ok, so it was left.

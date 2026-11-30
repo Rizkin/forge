@@ -55,3 +55,9 @@ Names the spec does not dictate (FORGE_SECRETS, FORGE_PREFLIGHT_TEST, FORGE_TRAN
 ## checks-per-project-scope brought in (PO approved), 2026-11-30
 - `git log --oneline master..checks-per-project-scope` listed one commit, 6cba24f ("checks: optional per-project scoping for registry entries"). Cherry-picked with -x as ed33417: clean, no conflict, nothing skipped (touches bin/forgelib/checks.py, reference/prerequisites.toml, tests/test_checks.py).
 - `python3 -m pytest tests` once after the pick: 1294 passed, 1 skipped (1292 before plus 2 new tests from the commit); the live-config guard passes.
+
+## Astra review of feat/v2-fixes: two proven majors fixed, 2026-11-30
+- Major 1, lanes.launch() (c7ece83): launch() asked free_lane() without the Task id, so a todo Task owning its reserved clone lane never relaunched. Red: new launch test saw 0 start calls. Fix: pass the Task id. 1295 tests passed after.
+- Major 2, stack._read_pid() (02c493b): master pid records have no start_ticks and were dropped. Red: 4 new tests failed (down left the process; up hit the busy port). Fix: legacy records are adopted only if the process is alive, its command line holds the recorded match, and its real start time is within -2..+30 s of the record's started stamp; the record is then rewritten with start_ticks. Anything unproven stays unreadable and is never signalled. 1301 tests passed after.
+- One own mistake, fixed before commit: my first migration test popped FORGE_STATE_DIR and broke 2 telemetry tests; switched to mock.patch.dict. Not a repeat.
+- Not run: bin/review or any reviewer (per instruction), and no scheduler run on ~/scratch/forge-testbed: both fixes are proved by tests against real fake processes and a mocked Lanes, not a live scheduler.
