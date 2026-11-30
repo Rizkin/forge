@@ -305,10 +305,13 @@ def c_live_forge_pinned(ctx):
     rc2, dirt, _ = common.sh(["git", "-C", live, "status", "--porcelain"], timeout=5)
     if rc != 0 or rc2 != 0:
         return R("fail", "cannot read the live copy's state", f"git -C {live} status", level="required")
+    # The hint is capped at 120 characters, so it carries only the one command that moves the tag (git -C names the folder to
+    # run it in, so it works from anywhere); the detail says in words when to use it.
+    move_tag = f"git -C {live} tag -f forge-stable HEAD"
     if dirt.strip():
-        return R("fail", f"live copy has local edits: {dirt.strip().splitlines()[0][:60]}", f"git -C {live} status, then commit or stash", level="required")
+        return R("fail", f"live copy has local edits: {dirt.strip().splitlines()[0][:40]}; commit or stash them first, then run the fix to move the tag", move_tag, level="required")
     if head.strip() != tag.strip():
-        return R("fail", f"live copy is at {head.strip()[:10]}, the forge-stable pin is {tag.strip()[:10]}", f"git -C {live} checkout forge-stable", level="required")
+        return R("fail", f"live copy is at {head.strip()[:10]}, the forge-stable pin is {tag.strip()[:10]}; forge updated on purpose? run the fix to move the tag, else check out forge-stable there", move_tag, level="required")
     return R("pass", f"pinned at forge-stable ({head.strip()[:10]})")
 
 

@@ -258,6 +258,41 @@ class LiveForgePinned(unittest.TestCase):
         self.assertEqual(r["result"], "fail")
         self.assertIn("local edits", r["detail"])
 
+    def drifted(self):
+        def drift(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("changed\n")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drift")
+        return self.live(drift)
+
+    def test_a_drift_refusal_says_how_to_move_the_tag_and_where_to_run_it(self):
+        d = self.drifted()
+        hint = self.result(d)["hint"]
+        self.assertIn(f"git -C {d} tag -f forge-stable HEAD", hint)
+
+    def test_the_drift_refusal_says_in_words_when_to_move_the_tag_and_how_else_to_go_back(self):
+        r = self.result(self.drifted())
+        self.assertIn("updated on purpose", r["detail"])
+        self.assertIn("move the tag", r["detail"])
+        self.assertIn("check out forge-stable", r["detail"])
+
+    def test_a_local_edits_refusal_says_to_commit_then_move_the_tag(self):
+        def dirty(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("uncommitted\n")
+        d = self.live(dirty)
+        r = self.result(d)
+        self.assertIn("commit or stash them first", r["detail"])
+        self.assertIn("move the tag", r["detail"])
+        self.assertIn(f"git -C {d} tag -f forge-stable HEAD", r["hint"])
+
+    def test_moving_the_tag_with_the_hinted_command_clears_the_refusal(self):
+        d = self.drifted()
+        self.assertEqual(self.result(d)["result"], "fail")
+        subprocess.run(["git", "-C", d, "tag", "-f", "forge-stable", "HEAD"], check=True, capture_output=True)
+        self.assertEqual(self.result(d)["result"], "pass")
+
     def test_missing_tag_fails_with_the_pending_decision_hint(self):
         r = self.result(self.live())
         self.assertEqual(r["result"], "fail")
