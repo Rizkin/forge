@@ -62,6 +62,35 @@ Scripts, not models, record every model call a Task makes (builders, reviewers, 
 
 The Task note gets frontmatter totals (`tokens_total`, `cost_usd`, `attempts`, `fix_rounds`, `fallthroughs`, `spend_warning`) and three folded callouts: Usage, Failures and iterations, Lessons. Over `[telemetry].spend_warn_usd` (default $0.50) the board card shows ⚠ and the amount; work never pauses. Roll-ups per Epic and project and the top 5 Tasks are Dataview queries on the board and dashboard. An attempt is one try by a role in a phase; a fallthrough chain (Kimi CLI quota → OpenRouter, or a Tier 3 tool → the next) shares its attempt, so `attempts` counts real tries. `bin/telemetry show --project P --task T` prints the totals in the terminal. Telemetry fails open: a broken ledger or price fetch is logged to `~/.local/state/forge/errors.log` and the Task carries on. It never goes into a project repo or a PR body.
 
+### Failure budget
+
+`bin/build` and `bin/ralph` count what a Task's builders did and **stop** the Task when a limit is reached (`forgelib/budget.py`; `gates.refusal` runs it after the fix-round cap, the pushed-doc check and G1). Limits, in `[budget]` of the forge config (a tier table such as `[budget.tier4]` overrides one tier; a typo or a value that is not a number above 0 refuses every run, because the check fails closed):
+
+| setting | default | stops when |
+|---|---|---|
+| `max_attempts` | 3 (Tier 4: 2) | that many builder attempts are already spent |
+| `max_identical_errors` | 2 | two attempts failed with the same error signature |
+| `max_tier_escalations` | 1 | a run on a stronger tier would be a second escalation |
+| `max_infra_fallthroughs` | 2 | that many quota, rate-limit or outage fall-throughs happened |
+| `max_wall_minutes` | 60 | active minutes (idle gaps over 20 minutes do not count) reach the limit |
+| `max_cost_usd` | 6.0 (Tier 4: 3.0) | ledger cost reaches the limit |
+
+The defaults are **UNCALIBRATED** (the design's placeholders): `proposals/budget-calibration.md` says how to replace them with p90s once 10 Tasks are done. They apply with no `[budget]` section at all; to pin them, add to `~/.config/forge/config.toml`:
+
+```toml
+[budget]
+max_attempts = 3
+max_identical_errors = 2
+max_tier_escalations = 1
+max_infra_fallthroughs = 2
+max_wall_minutes = 60
+max_cost_usd = 6.0
+```
+
+Counting rules: one attempt is one (phase, attempt number) with a builder row; a fall-through chain, a resume and a whole `bin/ralph` chain are one attempt. Infra fall-throughs are counted apart and never use up an attempt. The Tier 2 takeover after `bin/ralph` is the tier escalation. The error signature is the failing test ids, the error type and the first message line of the `--check` output with timestamps, paths, addresses and ids removed, hashed to 16 hex characters. Cost counts ledger rows only (`cost_usd` in the note also counts session transcripts, so the two differ). One retry mechanism exists: the budget counts what `bin/build` already logs, including the runner's one retry of an incomplete builder; it adds none.
+
+A stop sets the Task note to `status: blocked`, `needs_user: true`, `stop_reason: po-decision`, writes `## Escalation` (at most 10 lines: what was tried, the failing signature in words, a likely cause, five options split / re-scope / simplify / defer / kill, a recommendation) and prints it to stderr. The runner makes it a `hard_stop` gate in an orchestration run and a plain stop otherwise; the lane scheduler skips the Task. Each attempt ends with one `budget:` line on stderr, and the note carries `budget_used`, `last_error_signature`, `elapsed_min` and `last_event`. `bin/budget show --project P --task T` prints the same.
+
 ## Vault tracking
 Only under `<vault>/Forge/` (fence). Task frontmatter is the single source of truth; `_board.md` per project and `_dashboard.md` are Dataview queries only. Install Dataview yourself and enable "JavaScript queries" (optional: the notes read fine without it). forge does not commit the vault. See `reference/vault.md`.
 

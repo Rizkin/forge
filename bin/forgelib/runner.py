@@ -16,7 +16,7 @@ Stages: a node id, or Ready / Stopped (end), Paused / AwaitingGate (held; `held_
 import contextlib, fcntl, json, os, re, shlex, signal, subprocess, time
 from dataclasses import asdict, dataclass, field
 
-from . import common, events, findings, ledger, obs, orchestration, reap, rights, tasknote
+from . import budget, common, events, findings, ledger, obs, orchestration, reap, rights, tasknote
 from .runner_nodes import NodesMixin
 
 BIN = os.path.join(common.FORGE, "bin")
@@ -496,6 +496,9 @@ class Runner(NodesMixin):
         if m:
             st.builder_family = m.group(1)
         st.build_outcome = BUILD_EXIT.get(r.code, f"exit{r.code}")
+        if budget.MARK in err:  # bin/build refused on the failure budget and wrote the stop into the Task note (budget.halt)
+            first = (budget.from_stderr(err).splitlines() or [budget.MARK])[0]
+            return self.hard_stop(first) if st.orch else self.stop(first)
         if "fix-round cap" in err:
             if st.orch:  # the cap is spent: no more Fix, the verifier judges the head, and the user decides
                 return self.hard_stop("the fix-round cap is spent (bin/build refused another fix round)", on_approve=self.to("Verify") or self.cur["id"])

@@ -11,7 +11,7 @@ change request (forgelib/rights.py), so no more iterations and no Tier 2.
 """
 import argparse, os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, events, gates, ledger, obs, ralph, reap, rights
+from forgelib import budget, common, events, gates, ledger, obs, ralph, reap, rights
 
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build")
 OBS = {"step": None, "loop": None, "iter": None, "judge": None, "project": None, "task": None, "run": None, "done": False, "loops": 0, "in_loop": 0,
@@ -52,8 +52,11 @@ def main():
     phase = phase if phase in ("build", "fix") else "build"
     attempt = ledger.next_attempt(phase, "builder", project, task)
     wt = os.path.realpath(a.worktree)
-    why = gates.refusal(wt, project, task, phase, attempt)
+    att_type = budget.attempt_type(project, task, phase, attempt, 4)
+    why = gates.refusal(wt, project, task, phase, attempt, tier=4, att_type=att_type)
     if why:
+        if why.startswith(budget.MARK):
+            budget.halt(project, task, why)
         sys.exit(why)
     brief = a.prompt if a.prompt is not None else open(a.prompt_file).read()
     doc = gates.task_doc(task)
@@ -73,12 +76,13 @@ def main():
     passthru = [*(["--max-turns", str(a.max_turns)] if a.max_turns else []), *(["--scope", a.scope] if a.scope else []),
                 "--project", project, "--task", task, "--phase", phase, "--attempt", str(attempt)]
 
-    def run_build(tier, prompt, env):
+    def run_build(tier, prompt, env, kind=None):
+        """One bin/build run. The whole chain is one attempt (PO decision); the Tier 2 takeover is its tier escalation (`kind`)."""
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
             f.write(prompt)
         try:
             return subprocess.run([sys.executable, BUILD, "--tier", str(tier), "--worktree", wt, "--prompt-file", f.name,
-                                   *passthru], env=env).returncode
+                                   *passthru, "--att-type", kind or att_type], env=env).returncode
         finally:
             os.unlink(f.name)
 
@@ -149,7 +153,8 @@ def main():
         return
     print(f"tier4 FAIL: {summary}; escalating to tier 2 with the learnings", file=sys.stderr)
     OBS["escalated"] = True
-    sys.exit(run_build(2, ralph.escalation_brief(brief, out), {**{k: v for k, v in os.environ.items() if k != "FORGE_RALPH"}, **OBS["step"].env()}))
+    sys.exit(run_build(2, ralph.escalation_brief(brief, out), {**{k: v for k, v in os.environ.items() if k != "FORGE_RALPH"}, **OBS["step"].env()},
+                       kind="tier_esc"))
 
 
 def run():

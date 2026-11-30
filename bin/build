@@ -23,7 +23,7 @@ check says, and prints `HARD: change request from the builder: ...`: the change 
 """
 import re, argparse, json, os, shlex, shutil, subprocess, sys, tomllib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, events, gates, ledger, obs, reap, rights, skills
+from forgelib import budget, common, events, gates, ledger, obs, reap, rights, skills
 from forgelib import watch as watchlib
 
 CFG = os.path.expanduser("~/.config/forge/config.toml")
@@ -194,11 +194,17 @@ def obs_handoff(outcome):
         os.environ.pop("FORGE_PARENT_SPAN", None)
 
 
+CHECK_OUT = {"text": ""}  # the last --check output, for the failure budget's error signature (budget.fingerprint); never logged raw
+
+
 def run_check(check, wt):
     """True when the Task's test command exits 0 in the worktree."""
+    CHECK_OUT["text"] = ""
     with events.span("step.check", OBS["project"], OBS["task"], parent=OBS["step"]) as sp:
         try:
-            rc = subprocess.run(["bash", "-lc", check], cwd=wt, capture_output=True, text=True, timeout=1800).returncode
+            done = subprocess.run(["bash", "-lc", check], cwd=wt, capture_output=True, text=True, timeout=1800)
+            rc = done.returncode
+            CHECK_OUT["text"] = (done.stdout or "") + "\n" + (done.stderr or "")
         except subprocess.TimeoutExpired:
             sp.set(passed=False, outcome="timeout")
             return False
@@ -393,6 +399,7 @@ def main():
     ap.add_argument("--task")
     ap.add_argument("--phase", default=None, choices=["build", "fix"])
     ap.add_argument("--attempt", type=int, help=argparse.SUPPRESS)  # carried across a fallthrough chain
+    ap.add_argument("--att-type", choices=list(budget.TYPES), help=argparse.SUPPRESS)  # carried across a fallthrough chain and by bin/ralph
     ap.add_argument("--skills-done", action="store_true", help=argparse.SUPPRESS)  # the prompt already carries the Task's skills
     a = ap.parse_args()
     tproject, ttask, tphase = ledger.context(a.project, a.task, a.phase or "build")
@@ -401,11 +408,15 @@ def main():
     if a.tier == 4 and not os.environ.get("FORGE_RALPH"):
         sys.exit("FAIL: Tier 4 runs only inside bin/ralph (3 iterations, judge, a second loop with learnings, then Tier 2): "
                  "bin/ralph --worktree DIR --prompt-file BRIEF --check CMD")
-    why = gates.refusal(os.path.realpath(a.worktree), tproject, ttask, tphase, attempt)
+    btier = 2 if a.tier == 3 and (a.tool or "glm") == "glm" else a.tier
+    att_type = a.att_type or budget.attempt_type(tproject, ttask, tphase, attempt, btier)
+    why = gates.refusal(os.path.realpath(a.worktree), tproject, ttask, tphase, attempt, tier=a.tier, att_type=att_type)
     if why:
+        if why.startswith(budget.MARK) and not a.dry:
+            budget.halt(tproject, ttask, why)
         sys.exit(why)
     tele = dict(project=tproject, task=ttask, attempt=attempt)
-    passthru = ["--project", tproject, "--task", ttask, "--phase", tphase, "--attempt", str(attempt)]
+    passthru = ["--project", tproject, "--task", ttask, "--phase", tphase, "--attempt", str(attempt), "--att-type", att_type]
     if a.check:
         passthru += ["--check", a.check]
     prompt = a.prompt if a.prompt is not None else open(a.prompt_file).read()
@@ -531,8 +542,12 @@ def main():
                 usage = [{"in": sum(u["in"] for u in usage), "out": sum(u["out"] for u in usage),
                           "cache_read": sum(u.get("cache_read", 0) for u in usage),
                           "cache_write": sum(u.get("cache_write", 0) for u in usage), "exact": True}] if usage else []
+            kind = "infra" if outcome in ("fallthrough", "error") else att_type
+            sig, err = budget.fingerprint(CHECK_OUT["text"]) if outcome == "fail" and CHECK_OUT["text"] else ("", "")
             ledger.log(tphase, role, troute, model=tmodel, usage=usage, prompt=prompt,
-                       output=ledger.text_of(troute, out_text), outcome=outcome, reason=reason, **tele)
+                       output=ledger.text_of(troute, out_text), outcome=outcome, reason=reason, att_type=kind, sig=sig, err=err, **tele)
+            if outcome in ("pass", "fail", "error") and not a.dry:
+                print(budget.line(tproject, ttask, tphase, attempt, btier), file=sys.stderr)
         except Exception as ex:
             common.log_error("build.record", ex)
 

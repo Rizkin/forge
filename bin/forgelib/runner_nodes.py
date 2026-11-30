@@ -117,7 +117,7 @@ class NodesMixin:
 
     def node_Doc(self):
         st = self.st
-        if gates.refusal(st.worktree, st.project, st.task, "build", 1) is None:
+        if gates.refusal(st.worktree, st.project, st.task, "build", 1, budget=False) is None:
             return "skipped", "NEXT"  # the doc is already on the pushed branch
         template_path = os.path.join(common.FORGE, "templates", "task-doc.md")
         with open(template_path, encoding="utf-8") as f:

@@ -1,0 +1,345 @@
+import json, os, subprocess, sys, tempfile, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BIN = os.path.join(HERE, "..", "bin")
+TMP = tempfile.mkdtemp(prefix="forge-budget-test-")
+STATE = os.path.join(TMP, "state")
+VAULT = os.path.join(TMP, "vault")
+CFG = os.path.join(TMP, "config.toml")
+os.makedirs(os.path.join(VAULT, "Forge", "bo"), exist_ok=True)
+sys.path.insert(0, BIN)
+
+_SAVED = {k: os.environ.get(k) for k in ("FORGE_STATE_DIR", "FORGE_CONFIG")}
+CLEAN = ("FORGE_PROJECT", "FORGE_TASK", "FORGE_PHASE", "FORGE_RALPH", "FORGE_RUN_ID", "FORGE_RUN_PARENTS", "FORGE_PARENT_SPAN", "FORGE_OWNER_PID")
+
+
+def write_cfg(extra=""):
+    with open(CFG, "w") as f:
+        f.write(f'[vault]\npath = "{VAULT}"\nforge_dir = "Forge"\n{extra}')
+
+
+def setUpModule():
+    from forgelib import common
+    _SAVED["common.CFG"] = common.CFG
+    os.environ["FORGE_STATE_DIR"] = STATE
+    os.environ["FORGE_CONFIG"] = CFG
+    common.CFG = CFG  # fixed at import time: in-process load_cfg() must read this module's config, not whatever an earlier module left
+    for k in CLEAN:
+        os.environ.pop(k, None)
+    write_cfg()
+
+
+def tearDownModule():
+    from forgelib import common
+    common.CFG = _SAVED.pop("common.CFG", common.CFG)
+    for k, v in _SAVED.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+FAKE_GH = '#!/bin/sh\necho \'{"login":"t","id":1,"name":"t"}\'\n'
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["FAKE_DIR"]
+plan = json.load(open(os.path.join(d, "plan.json")))
+calls = os.path.join(d, "calls.jsonl")
+n = len(open(calls).read().splitlines()) if os.path.exists(calls) else 0
+open(calls, "a").write(json.dumps(sys.argv[1:]) + "\n")
+step = plan[min(n, len(plan) - 1)]
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "s"}), flush=True)
+res = {"ok": {"subtype": "success", "is_error": False, "result": "done", "session_id": "s", "num_turns": 2},
+       "limit": {"subtype": "error_during_execution", "is_error": True, "result": "429 rate limit: usage limit reached", "session_id": "s", "num_turns": 1}}[step["result"]]
+print(json.dumps({"type": "result", "usage": {"input_tokens": 100, "output_tokens": 40}, **res}), flush=True)
+sys.exit(step.get("rc", 0))
+'''
+BAD_CHECK = 'echo "FAILED tests/t.py::test_x - AssertionError: boom"; exit 1'
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True)
+
+
+def repo(task):
+    root = tempfile.mkdtemp(dir=TMP)
+    remote, wt = os.path.join(root, "remote.git"), os.path.join(root, "wt")
+    git(root, "init", "-q", "--bare", remote)
+    git(root, "clone", "-q", remote, wt)
+    git(wt, "checkout", "-q", "-b", "forge/T-1")
+    os.makedirs(os.path.join(wt, "docs", "forge"))
+    open(os.path.join(wt, "docs", "forge", task + ".md"), "w").write("# doc\n")
+    git(wt, "add", "-A")
+    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+    git(wt, "push", "-q", "-u", "origin", "forge/T-1")
+    return wt
+
+
+def note(task):
+    p = os.path.join(VAULT, "Forge", "bo", f"{task}-thing.md")
+    with open(p, "w") as f:
+        f.write(f"---\ntype: task\nid: {task}\nstatus: in_progress\nneeds_user: false\n---\n# {task}\n\n## Goal\nx\n")
+    return p
+
+
+def seed(task, rows):
+    """rows: (attempt, outcome, extra) -> ledger rows written the way bin/build writes them (one builder call each)."""
+    from forgelib import ledger
+    for att, outcome, extra in rows:
+        ledger.log("build", extra.pop("role", "builder:tier2"), "cli:claude", "claude-sonnet-5-5", {"in": 10, "out": 5, "exact": True},
+                   outcome=outcome, reason=extra.pop("reason", ""), project="bo", task=task, attempt=att, **extra)
+
+
+class Signature(unittest.TestCase):
+    def test_noise_does_not_change_the_signature(self):
+        from forgelib import budget
+        a = ("============ FAILURES ============\n/tmp/abc123/work/tests/t.py:44: in test_x\nE   AssertionError: got 0x7f12ab expected 3 at 2026-11-30T10:00:01Z\n"
+             "FAILED tests/t.py::test_x - AssertionError: got 0x7f12ab expected 3\n1 failed in 0.31s\n")
+        b = ("============ FAILURES ============\n/var/run/zzz999/other/tests/t.py:97: in test_x\nE   AssertionError: got 0x55aa00 expected 3 at 2026-12-01T22:41:09Z\n"
+             "FAILED tests/t.py::test_x - AssertionError: got 0x55aa00 expected 3\n1 failed in 1.77s\n")
+        self.assertEqual(budget.signature(a), budget.signature(b))
+        self.assertRegex(budget.signature(a), r"^[0-9a-f]{16}$")
+
+    def test_a_different_failure_has_a_different_signature(self):
+        from forgelib import budget
+        a = budget.signature("FAILED tests/t.py::test_x - AssertionError: boom\n")
+        self.assertNotEqual(a, budget.signature("FAILED tests/t.py::test_y - AssertionError: boom\n"))
+        self.assertNotEqual(a, budget.signature("FAILED tests/t.py::test_x - KeyError: 'k'\n"))
+        self.assertEqual(budget.signature(""), "")
+
+    def test_words_are_short_and_redacted(self):
+        from forgelib import budget
+        _, words = budget.fingerprint("FAILED tests/t.py::test_x - AssertionError: boom " + "y" * 400 + "\n")
+        self.assertLessEqual(len(words), 120)
+        self.assertIn("test_x", words)
+
+
+class Config(unittest.TestCase):
+    def test_defaults_tier_override_and_config_layers(self):
+        from forgelib import budget
+        d = budget.defaults({}, 2)
+        self.assertEqual((d["max_attempts"], d["max_identical_errors"], d["max_tier_escalations"], d["max_infra_fallthroughs"],
+                          d["max_wall_minutes"], d["max_cost_usd"]), (3, 2, 1, 2, 60, 6.0))
+        t4 = budget.defaults({}, 4)
+        self.assertEqual((t4["max_attempts"], t4["max_cost_usd"]), (2, 3.0))
+        cfg = {"budget": {"max_attempts": 5, "tier2": {"max_attempts": 4}, "tier4": {"max_cost_usd": 1.5}}}
+        self.assertEqual(budget.defaults(cfg, 2)["max_attempts"], 4)
+        self.assertEqual(budget.defaults(cfg, 1)["max_attempts"], 5)
+        self.assertEqual(budget.defaults(cfg, 4)["max_cost_usd"], 1.5)
+
+    def test_a_bad_config_raises(self):
+        from forgelib import budget
+        for bad in ({"max_attemps": 3}, {"max_attempts": 0}, {"max_attempts": "3"}, {"max_cost_usd": True}, {"max_wall_minutes": -1}):
+            with self.assertRaises(ValueError, msg=bad):
+                budget.defaults({"budget": bad}, 2)
+
+
+class Refusal(unittest.TestCase):
+    def setUp(self):
+        write_cfg()
+
+    def gate(self, task, attempt, phase="build", **kw):
+        from forgelib import gates
+        return gates.refusal(repo(task), "bo", task, phase, attempt, **kw)
+
+    def test_two_identical_errors_stop_the_third_run_and_write_the_note(self):
+        from forgelib import budget, gates
+        task = "T-b1"
+        path = note(task)
+        sig, words = budget.fingerprint("FAILED tests/t.py::test_x - AssertionError: boom\n")
+        seed(task, [(1, "fail", {"sig": sig, "err": words, "att_type": "build"}), (2, "fail", {"sig": sig, "err": words, "att_type": "retry"})])
+        why = gates.refusal(repo(task), "bo", task, "build", 3, tier=2, att_type="retry")
+        self.assertIsNotNone(why)
+        self.assertTrue(why.startswith("BUDGET STOP"), why)
+        self.assertNotIn("fix-round cap", why)
+        lines = why.splitlines()
+        self.assertLessEqual(len(lines), 10)
+        for o in ("split", "re-scope", "simplify", "defer", "kill"):
+            self.assertIn(o, why)
+        self.assertIn("Recommend:", why)
+        self.assertIn("the same error 2 times", why)
+        budget.halt("bo", task, why)
+        text = open(path).read()
+        for want in ("status: blocked", "needs_user: true", "stop_reason: po-decision", "## Escalation", "BUDGET STOP"):
+            self.assertIn(want, text)
+        self.assertIn("blocked_reason: ", text)
+        self.assertIn("HARD:", text)
+
+    def test_three_different_errors_stop_on_attempts_alone(self):
+        task = "T-b2"
+        seed(task, [(i, "fail", {"sig": f"{i:016x}", "err": f"e{i}", "att_type": "build" if i == 1 else "retry"}) for i in (1, 2, 3)])
+        why = self.gate(task, 4, tier=2, att_type="retry")
+        self.assertTrue(why and why.startswith("BUDGET STOP"), why)
+        self.assertIn("3 builder attempts", why)
+        self.assertNotIn("same error", why.splitlines()[0])
+
+    def test_under_the_limits_runs(self):
+        task = "T-b3"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "att_type": "build"}), (2, "fail", {"sig": "b" * 16, "att_type": "retry"})])
+        self.assertIsNone(self.gate(task, 3, tier=2, att_type="retry"))
+
+    def test_cost_over_the_ceiling_stops(self):
+        from forgelib import ledger
+        task = "T-b4"
+        ledger.log("build", "builder:tier2", "cli:claude", "claude-sonnet-5-5", {"in": 1, "out": 1, "exact": True, "cost_reported": 9.0},
+                   outcome="fail", project="bo", task=task, attempt=1)
+        path = os.path.join(STATE, "usage", "bo", task + ".jsonl")
+        rows = [json.loads(l) for l in open(path)]
+        rows[0]["cost_usd"] = 6.5
+        open(path, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+        why = self.gate(task, 2, tier=2, att_type="retry")
+        self.assertTrue(why and "ceiling" in why.splitlines()[0], why)
+
+    def test_active_minutes_over_the_ceiling_stop_but_idle_gaps_do_not_count(self):
+        task = "T-b5"
+        p = os.path.join(STATE, "usage", "bo")
+        os.makedirs(p, exist_ok=True)
+
+        def row(ts, att):
+            return {"ts": ts, "kind": "call", "phase": "build", "role": "builder:tier2", "attempt": att, "outcome": "fail", "cost_usd": 0.01,
+                    "att_type": "build", "sig": f"{att:016x}"}
+        # 70 minutes of rows 10 minutes apart: all active
+        busy = [row(f"2026-11-30T{10 + (i * 10) // 60:02d}:{(i * 10) % 60:02d}:00Z", 1) for i in range(8)]
+        open(os.path.join(p, task + ".jsonl"), "w").write("".join(json.dumps(r) + "\n" for r in busy))
+        self.assertIsNotNone(self.gate(task, 2, tier=2, att_type="retry"))
+        # the same 70 minutes with a night in the middle: not active time
+        gap = busy[:3] + [row("2026-12-01T09:00:00Z", 1), row("2026-12-01T09:10:00Z", 1)]
+        t2 = "T-b5b"
+        open(os.path.join(p, t2 + ".jsonl"), "w").write("".join(json.dumps(r) + "\n" for r in gap))
+        self.assertIsNone(self.gate(t2, 2, tier=2, att_type="retry"))
+
+    def test_the_running_attempt_is_not_counted_against_itself(self):
+        task = "T-b6"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "att_type": "build"}), (2, "fail", {"sig": "b" * 16, "att_type": "retry"}),
+                    (3, "fallthrough", {"att_type": "infra"}), (3, "fail", {"sig": "c" * 16, "att_type": "retry"})])
+        self.assertIsNone(self.gate(task, 3, tier=2, att_type="retry"))  # a fall-through or ralph chain re-executing attempt 3
+
+    def test_a_bad_budget_config_refuses_the_run(self):
+        write_cfg("[budget]\nmax_attemps = 3\n")
+        why = self.gate("T-b7", 1, tier=2)
+        self.assertTrue(why and why.startswith("FAIL: budget"), why)
+        self.assertIn("fails closed", why)
+
+    def test_a_task_with_no_ledger_is_attempt_one(self):
+        self.assertIsNone(self.gate("T-b8", 1, tier=2))
+
+    def test_the_doc_check_can_skip_the_budget(self):
+        from forgelib import gates
+        task = "T-b9"
+        seed(task, [(i, "fail", {"sig": f"{i:016x}", "att_type": "build"}) for i in (1, 2, 3)])
+        wt = repo(task)
+        self.assertIsNotNone(gates.refusal(wt, "bo", task, "build", 4, tier=2))
+        self.assertIsNone(gates.refusal(wt, "bo", task, "build", 4, tier=2, budget=False))
+
+    def test_the_fix_round_cap_still_comes_first_with_its_wording(self):
+        task = "T-b10"
+        seed(task, [(i, "fail", {"sig": f"{i:016x}", "att_type": "build"}) for i in (1, 2, 3)])
+        why = self.gate(task, 4, phase="fix", tier=2)
+        self.assertIn("fix-round cap", why)
+
+    def test_a_tier_escalation_is_capped_by_its_own_limit(self):
+        task = "T-b11"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "att_type": "build", "role": "builder:tier1"}),
+                    (2, "fail", {"sig": "b" * 16, "att_type": "tier_esc", "role": "builder:tier2"})])
+        why = self.gate(task, 3, tier=3, att_type="tier_esc")
+        self.assertTrue(why and "tier escalation" in why.splitlines()[0], why)
+        self.assertIsNone(self.gate(task, 3, tier=3, att_type="retry"))
+
+
+class Build(unittest.TestCase):
+    """Real bin/build runs with a fake claude, the way tests/test_build_obs.py does them."""
+
+    def setUp(self):
+        write_cfg()
+
+    def run_build(self, task, plan, *extra, tier=1):
+        fake = tempfile.mkdtemp(dir=TMP)
+        for name, body in (("gh", FAKE_GH), ("claude", FAKE_CLAUDE)):
+            p = os.path.join(fake, name)
+            open(p, "w").write(body)
+            os.chmod(p, 0o755)
+        json.dump(plan, open(os.path.join(fake, "plan.json"), "w"))
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake)
+        for k in CLEAN:
+            env.pop(k, None)
+        wt = repo(task)
+        proc = subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", str(tier), "--worktree", wt, "--prompt", "do it",
+                               "--project", "bo", "--task", task, *extra], capture_output=True, text=True, env=env, cwd=wt, timeout=120)
+        return proc, fake
+
+    def rows(self, task):
+        return [json.loads(l) for l in open(os.path.join(STATE, "usage", "bo", task + ".jsonl"))]
+
+    def test_a_failing_check_logs_its_signature_and_the_attempt_type(self):
+        proc, _ = self.run_build("T-c1", [{"result": "ok"}], "--check", BAD_CHECK)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        fails = [r for r in self.rows("T-c1") if r.get("outcome") == "fail"]
+        self.assertTrue(fails, self.rows("T-c1"))
+        self.assertRegex(fails[-1]["sig"], r"^[0-9a-f]{16}$")
+        self.assertIn("test_x", fails[-1]["err"])
+        self.assertEqual(fails[-1]["att_type"], "build")
+        self.assertIn("budget: 1/3 attempts", proc.stderr)
+
+    def test_two_builds_with_the_same_error_then_a_third_is_refused_and_the_note_is_blocked(self):
+        task = "T-c2"
+        path = note(task)
+        for _ in range(2):
+            proc, fake = self.run_build(task, [{"result": "ok"}], "--check", BAD_CHECK)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+        proc, fake = self.run_build(task, [{"result": "ok"}], "--check", BAD_CHECK)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("BUDGET STOP", proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(fake, "calls.jsonl")), "no builder may start after the stop")
+        text = open(path).read()
+        for want in ("status: blocked", "needs_user: true", "stop_reason: po-decision", "## Escalation"):
+            self.assertIn(want, text)
+        self.assertEqual([r.get("att_type") for r in self.rows(task) if r.get("kind") == "call" and r.get("outcome") == "fail"], ["build", "retry"])
+
+    def test_a_quota_error_is_infra_not_an_attempt_and_the_third_fallthrough_stops(self):
+        from forgelib import budget
+        task = "T-c3"
+        note(task)
+        for _ in range(2):
+            proc, _ = self.run_build(task, [{"result": "limit", "rc": 1}])
+            self.assertEqual(proc.returncode, 75, proc.stderr)
+        rows = [r for r in self.rows(task) if str(r.get("role", "")).startswith("builder")]
+        self.assertTrue(rows and all(r.get("att_type") == "infra" for r in rows), rows)
+        m = budget.measure(rows)
+        self.assertEqual((m["attempts"], m["infra"]), (0, 2))
+        proc, fake = self.run_build(task, [{"result": "ok"}])  # the third infra fall-through (cap 2) does not start
+        stop = [l for l in proc.stderr.splitlines() if "BUDGET STOP" in l]
+        self.assertTrue(stop and "infra" in stop[0], proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(fake, "calls.jsonl")))
+
+
+class Telemetry(unittest.TestCase):
+    def test_summary_carries_the_budget_fields(self):
+        from forgelib import budget, render
+        task = "T-d1"
+        seed(task, [(1, "fail", {"sig": "a" * 16, "err": "test_x · AssertionError: boom", "att_type": "build"}),
+                    (2, "fail", {"sig": "a" * 16, "err": "test_x · AssertionError: boom", "att_type": "retry"})])
+        calls, events, meta = render.collect({}, "bo", task, with_transcript=False)
+        s = render.summary({}, calls, events, meta=meta)
+        self.assertTrue(s["budget_used"].startswith("2/3 attempts"), s["budget_used"])
+        self.assertEqual(s["last_error_signature"], "a" * 16)
+        for f in ("budget_used", "last_error_signature", "elapsed_min", "last_event"):
+            self.assertIn(f, render.FIELDS)
+        self.assertNotIn("stop_reason", render.FIELDS)
+
+    def test_a_ralph_chain_is_one_attempt(self):
+        from forgelib import budget
+        rows = [{"ts": f"2026-11-30T10:0{i}:00Z", "kind": "call", "phase": "build", "role": "builder:tier4", "attempt": 1, "outcome": "fail",
+                 "att_type": "build", "sig": "a" * 16} for i in range(5)]
+        m = budget.measure(rows)
+        self.assertEqual((m["attempts"], m["identical"]), (1, 1))
+
+    def test_legacy_rows_without_a_type_still_count(self):
+        from forgelib import budget
+        rows = [{"ts": "2026-11-30T10:00:00Z", "kind": "call", "phase": "build", "role": "builder:tier3", "attempt": 1, "outcome": "fallthrough"},
+                {"ts": "2026-11-30T10:01:00Z", "kind": "call", "phase": "build", "role": "builder:tier2", "attempt": 1, "outcome": "fail"}]
+        m = budget.measure(rows)
+        self.assertEqual((m["attempts"], m["infra"]), (1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

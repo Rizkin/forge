@@ -64,6 +64,9 @@ def tools(d):
             sys.exit(78)
         if code:
             sys.exit(code)
+        if os.path.exists(D + "/build.budget"):
+            print("BUDGET STOP (the same error 2 times): proof/x needs your decision. Nothing more will run on it.", file=sys.stderr)
+            sys.exit(1)
         if phase == "fix" and os.path.exists(D + "/build.refuse.fix"):
             print("FAIL: fix-round cap: proof/x (production) has used 3 fix rounds (cap 3). Rebuild nothing.", file=sys.stderr)
             sys.exit(1)
@@ -658,6 +661,28 @@ class FixCap(Case):
         os.remove(os.path.join(self.d, "build.refuse.fix"))
         self.decide("approve")
         self.assertEqual(self.st.stage, "Ready", self.st.stop_reason)
+
+    def test_a_budget_stop_is_a_gate_in_an_orchestration_run_and_never_a_second_try(self):
+        put(self.d, "build.budget", "1")
+        self.run_()
+        self.assertEqual(self.st.stage, "AwaitingGate")
+        self.assertEqual(self.st.gate["gate"], "hard_stop")
+        self.assertIn("BUDGET STOP", self.st.gate["summary"])
+        self.assertEqual(len(lines(self.d, "build.argv")), 1)
+
+    def test_a_budget_stop_stops_a_legacy_run(self):
+        d, st, rd = tr.make()
+        rn = runner.Runner(st, rd, tr.fakes(d))
+        bad = fake(d, "budget.py", """
+            print("builder_family: fakefam", file=sys.stderr)
+            print("BUDGET STOP (3 builder attempts, each failing differently): x needs your decision.", file=sys.stderr)
+            sys.exit(1)
+        """)
+        rn.tools.build = [sys.executable, bad]
+        rn.save()
+        rn.run()
+        self.assertEqual(st.stage, "Stopped")
+        self.assertIn("BUDGET STOP", st.stop_reason)
 
     def test_legacy_runs_keep_stopping_on_a_refused_fix(self):
         d, st, rd = tr.make()

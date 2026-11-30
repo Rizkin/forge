@@ -13,7 +13,7 @@ readiness:
 spec_path: 
 expected_files: 
 new_capability: 
-budget: placeholder, not enforced
+budget: default   # enforced by forgelib/budget.py: the limits come from [budget] in the forge config; see README "Failure budget"
 roles: []
 skills: []
 verify_skills: []

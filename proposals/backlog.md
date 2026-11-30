@@ -64,3 +64,13 @@
 ## Astra v2-fixes majors fixes: minors (2026-11-30, not reviewed)
 - `bin/forgelib/stack.py`: the legacy skew window (-2..+30 s) is a judgement call; a master service started under heavy load more than 30 s before its record was written would stay unreadable (down would not stop it) and need a manual kill.
 - `bin/forgelib/lanes.py`: launch() and start() now both check free_lane(tid); the duplicate check in launch() could go, but it also gates fresh Tasks before tier_ok, so it was left.
+
+## C1 failure budget: minors (2026-11-30, not reviewed)
+- Calibration (PO decision 7) was not produced: `bin/budget calibrate` needed an approval the unattended session could not get. Defaults stay UNCALIBRATED; `proposals/budget-calibration.md` says how to finish.
+- `stop_reason: po-decision` is written by `budget.halt` and nothing clears it when the PO resumes the Task; the next status change should clear it.
+- Approving the runner's hard_stop gate for a budget stop reruns the same Build and is refused again until the PO changes the ticket or the `[budget]` limits.
+- `cost_usd` in the note counts transcripts; the budget's cost ceiling counts ledger rows only, so the two numbers differ (documented in README).
+- The `changed` ledger field (what an attempt touched) is accepted by `ledger.log` but nothing fills it yet, so the escalation block's "what was tried" lists attempt kinds, not files.
+- `bin/budget show` prints the stop reason in short form only; `halt` is fail-open, so a vault that is down leaves the stop on stderr and in the runner but not in the note.
+- The budget stop for a tier-3 non-glm tool (opencode, command-code) uses that tier's limits; only `glm` counts as tier 2 for `attempt_type`.
+- Tests: the two runner tests were not run red against the old runner; the budget unit tests were written after `budget.py` existed, so only the gate, ledger, build and render hooks were seen failing first.

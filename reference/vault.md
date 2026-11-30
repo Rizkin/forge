@@ -54,6 +54,12 @@ resumes: 0           # of those, resumed in the same session; a resume never add
 review_rounds: 0     # distinct reviewer attempts (one per bin/review run)
 idle_min: 0          # ESTIMATE of minutes nobody worked: gaps over 20 min between ledger rows, minus 20 each. Rows are written when a step ends and the longest builder run seen was 14 minutes, so a long run can read as idle
 spend_warning: false # cost_usd > [telemetry].spend_warn_usd; board shows ⚠ $x. Never pauses work.
+budget_used: "0/3 attempts, 0/60 min, $0.00/$6.00"  # failure budget so far (forgelib/budget.py); counts of same errors, tier escalations and infra fall-throughs appear only when not zero. Cost here is ledger rows only (cost_usd above also counts transcripts)
+last_error_signature: ""  # 16 hex characters: the last failing check's test ids + error type + first message line, noise stripped
+elapsed_min: 0       # ACTIVE minutes (first start to last ledger row, minus idle gaps), the figure max_wall_minutes is checked against
+last_event: ""       # newest ledger row: time, role, outcome
+# written by a budget stop (bin/build, bin/ralph), not by telemetry: status: blocked, needs_user: true, blocked_reason: "HARD: BUDGET STOP ...",
+# stop_reason: po-decision, and a "## Escalation" section (the stop in at most 10 lines, five options, a recommendation)
 ```
 Scheduler fields (written by `bin/lanes` and `bin/runner` through the vault's hash guard, read by `forgelib/vault.py:lane_fields`; a wrong shape counts as the default):
 ```

@@ -36,8 +36,9 @@ def doc_intact(wt, project, task):
     return in_head and os.path.isfile(os.path.join(wt, doc))
 
 
-def refusal(wt, project, task, phase, attempt):
-    """The reason this builder run may not start, or None. Ad-hoc runs (no Task) are exempt."""
+def refusal(wt, project, task, phase, attempt, tier=None, att_type=None, budget=True):
+    """The reason this builder run may not start, or None. Ad-hoc runs (no Task) are exempt. Order: fix-round cap, pushed Task doc, G1,
+    then the failure budget (budget.py; fails closed). `budget=False` asks only "is the Task doc pushed" (runner_nodes.node_Doc)."""
     if adhoc(project, task):
         return None
     cls = work_class(project, task) if phase == "fix" else "production"
@@ -51,7 +52,15 @@ def refusal(wt, project, task, phase, attempt):
         return (f"FAIL: {doc} is not on the pushed Task branch. Before any build, Opus writes it from "
                 "templates/task-doc.md (architecture and process, human readable); commit it and "
                 "git push -u origin <branch> (stages/4-build.md step 4).")
-    return epic_refusal(project, task)
+    why = epic_refusal(project, task)
+    if why or not budget:
+        return why
+    return budget_refusal(project, task, phase, attempt, tier, att_type)
+
+
+def budget_refusal(project, task, phase, attempt, tier=None, att_type=None):
+    from . import budget as _budget
+    return _budget.refusal(project, task, phase, attempt, tier, att_type)
 
 
 def _shape_epics(root, project):

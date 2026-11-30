@@ -1,0 +1,355 @@
+"""The failure budget (C1): count what a Task's builders actually did, compare it with [budget], and stop the Task for a person to decide.
+
+    defaults(cfg, tier)          the limits: DEFAULTS < [budget] < [budget.tierN]; a bad value or an unknown key raises (the check fails closed)
+    fingerprint(check_output)    (signature, plain words) of the failing check: test ids + error type + first meaningful line, noise stripped
+    measure(calls, events, meta) the counts, from ledger rows (pure; the telemetry note and the refusal both use it)
+    refusal(...)                 None, or the plain-words stop for the run that is about to start (gates.refusal calls it)
+    halt(project, task, text)    the stop in the Task note: blocked, needs_user, stop_reason po-decision, the escalation block
+
+One attempt is one (phase, attempt number) with a builder row that is not infra: a fall-through chain, a resume and a bin/ralph chain are each one
+attempt. An infra fall-through (quota, rate limit, outage: same Task on another route) is counted apart and capped apart. A tier escalation is
+an attempt that ran on a stronger tier than the one before it (or the bin/ralph takeover); it counts as an attempt and against its own cap.
+The ledger never enters a repo or the vault; this module only reads it. Telemetry is fail-open, but the refusal is not: a config it cannot read
+refuses the run."""
+import hashlib, math, re
+from . import common, ledger
+
+DEFAULTS = {"max_attempts": 3, "max_identical_errors": 2, "max_tier_escalations": 1, "max_infra_fallthroughs": 2,
+            "max_wall_minutes": 60, "max_cost_usd": 6.0}
+TIER_DEFAULTS = {4: {"max_attempts": 2, "max_cost_usd": 3.0}}
+# "UNCALIBRATED" until proposals/budget-calibration.md has 10 or more done Tasks to take p90s from (PO decision 7).
+CALIBRATION = "UNCALIBRATED"
+TYPES = ("build", "retry", "tier_esc", "infra")
+MARK = "BUDGET STOP"  # first words of a budget stop on stderr; the runner greps it, like the fix-round cap's wording
+CAUSES = ("ticket too big", "spec ambiguous", "missing dependency or access", "environment", "beyond model capability")
+OPTIONS = ("split", "re-scope", "simplify", "defer", "kill")
+RECOMMEND = {"ticket too big": "split", "spec ambiguous": "re-scope", "missing dependency or access": "defer", "environment": "defer",
+             "beyond model capability": "simplify"}
+# stop code -> (what happened in words, likely cause class)
+STOPS = {"identical_errors": ("the same error {n} times", "spec ambiguous"),
+         "attempts": ("{n} builder attempts, each failing differently", "ticket too big"),
+         "tier_escalations": ("{n} tier escalation already spent", "beyond model capability"),
+         "infra": ("{n} infra fall-throughs (quota, rate limit or outage)", "environment"),
+         "cost": ("${cost:.2f} spent against a ${cap:.2f} ceiling", "ticket too big"),
+         "time": ("{n} active minutes against a {cap} minute ceiling", "ticket too big")}
+
+
+def _num(key, v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        raise ValueError(f"[budget] {key} must be a number above 0, not {v!r}")
+    return v
+
+
+def defaults(cfg, tier=None):
+    """The limits for a run on `tier`: DEFAULTS, then the repo's tier defaults, then [budget] of the config, then [budget.tierN]. Raises
+    ValueError for an unknown key or a value that is not a positive number: a typo must not read as "no limit"."""
+    sec = (cfg or {}).get("budget") or {}
+    if not isinstance(sec, dict):
+        raise ValueError("[budget] must be a table")
+    out = dict(DEFAULTS)
+    out.update(TIER_DEFAULTS.get(tier, {}))
+    own = {k: v for k, v in sec.items() if not (isinstance(v, dict) and re.fullmatch(r"tier[1-4]", k))}
+    sub = sec.get(f"tier{tier}") if tier else None
+    for part in (own, sub or {}):
+        for k, v in part.items():
+            if k not in DEFAULTS:
+                raise ValueError(f"[budget] has no setting {k!r} (settings: {', '.join(DEFAULTS)})")
+            out[k] = _num(k, v)
+    for k in ("max_attempts", "max_identical_errors", "max_tier_escalations", "max_infra_fallthroughs"):
+        out[k] = int(out[k])
+    return out
+
+
+# --- the error signature ---------------------------------------------------------------------------------------------------------------
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_NOISE = re.compile(r"^(?:[=\-_*#~ ]{3,}.*|.*\b\d+ (?:passed|failed|errors?|skipped|warnings?)\b.*|Traceback \(most recent call last\):?|platform .*|rootdir:.*|"
+                    r"plugins:.*|collected .*|cachedir:.*|configfile:.*|short test summary info.*|FAILURES|ERRORS|Ran \d+ tests?.*|OK|FAILED \(.*\))$", re.I)
+_ETYPE = re.compile(r"\b([A-Za-z_][\w.]*(?:Error|Exception|Failure|Timeout|Panic)|panic|AssertionError)\b")
+_WORDS = re.compile(r"\b(?:fail\w*|error|assert\w*|expected|panic|not found|cannot|can't|unable|undefined|refused|denied|timed? ?out)\b", re.I)
+_STRIP = [
+    (re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?"), ""),                    # timestamps
+    (re.compile(r"\b\d{1,2}:\d\d:\d\d(?:[.,]\d+)?\b"), ""),
+    (re.compile(r"\b(?:in|took|after)\s+\d+(?:\.\d+)?\s?(?:ms|s|sec|secs|seconds|m|min)\b", re.I), ""),         # durations
+    (re.compile(r"\b\d+(?:\.\d+)?\s?(?:ms|µs|us)\b"), ""),
+    (re.compile(r"0x[0-9a-fA-F]+"), "<addr>"),                                                                  # addresses
+    (re.compile(r"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b"), "<id>"),                         # uuids
+    (re.compile(r"(?<![\w<])(?:[A-Za-z]:)?[\w.@+~\-]*(?:/[\w.@+~\-]+)+/?"), "<path>"),                         # paths
+    (re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b"), "<id>"),                                                   # hex digests and ids
+    (re.compile(r"\b(pid|port|uid|gid|id)\b[ =:#]*\d+", re.I), r"\1 <n>"),
+    (re.compile(r"\bline \d+\b", re.I), "line <n>"),
+    (re.compile(r"<path>:\d+(?::\d+)?"), "<path>"),
+    (re.compile(r"\b\d{5,}\b"), "<n>"),
+]
+
+
+def _norm(line):
+    for rx, rep in _STRIP:
+        line = rx.sub(rep, line)
+    return " ".join(line.split())
+
+
+def _meaningful(lines):
+    for rx in (re.compile(r"^E\s+(\S.*)$"), re.compile(r"^(?:FAILED|ERROR)\s+\S+\s+-\s+(\S.*)$")):
+        for l in lines:
+            m = rx.match(l)
+            if m:
+                return m.group(1)
+    body = [l for l in lines if l and not _NOISE.match(l) and not re.match(r"^(?:FAILED|ERROR|--- FAIL:|test \S+ \.\.\. FAILED)", l)]
+    for rx in (_ETYPE, _WORDS):
+        for l in body:
+            if rx.search(l):
+                return l
+    return body[-1] if body else ""
+
+
+def fingerprint(output):
+    """(signature, words) of a failing check's output. signature: sha256[:16] of the sorted failing test ids, the error type and the first
+    meaningful message line, with timestamps, durations, paths, addresses and ids stripped, so the same failure on a later run hashes the
+    same. words: the same facts as one redacted line of at most 120 characters for a person. ("", "") when there is no output."""
+    from . import checks
+    text = _ANSI.sub("", str(output or ""))
+    if not text.strip():
+        return "", ""
+    lines = [l.strip() for l in text.splitlines()]
+    ids = checks.failing_ids(text)
+    line = _norm(_meaningful(lines))
+    m = _ETYPE.search(line) or _ETYPE.search(text)
+    etype = m.group(1) if m else ""
+    if not (ids or etype or line):
+        return "", ""
+    sig = hashlib.sha256("\n".join(["|".join(ids), etype, line]).encode()).hexdigest()[:16]
+    words = " · ".join(x for x in (ids[0] if ids else "", f"{etype}: {line}" if etype and etype not in line else line) if x)
+    return sig, common.redact(words, 120)
+
+
+def signature(output):
+    return fingerprint(output)[0]
+
+
+# --- the counts --------------------------------------------------------------------------------------------------------------------------
+
+def kind_of(row):
+    """A ledger row's attempt type. Rows from before C1 have none: a fall-through is infra, anything else a build."""
+    t = row.get("att_type")
+    return t if t in TYPES else ("infra" if row.get("outcome") == "fallthrough" else "build")
+
+
+def _tier_of(row):
+    m = re.match(r"builder:tier(\d)", str(row.get("role", "")))
+    return int(m.group(1)) if m else None
+
+
+def measure(calls, events=(), meta=None, skip=None):
+    """The counts for a Task from its ledger rows. `skip` is one (phase, attempt) left out: the attempt that is running now, whose own rows
+    must not count against the run that is writing them (a fall-through or bin/ralph chain shares its attempt)."""
+    meta = meta or {}
+    builder = [c for c in calls if str(c.get("role", "")).startswith("builder")]
+    att, infra = {}, set()
+    for c in sorted(builder, key=lambda r: r.get("ts") or ""):
+        key = (c.get("phase"), c.get("attempt"))
+        if key == skip:
+            continue
+        t = kind_of(c)
+        if t == "infra":
+            infra.add((c.get("ts"), c.get("phase"), c.get("attempt"), c.get("role"), c.get("outcome"), c.get("reason")))
+            continue
+        e = att.setdefault(key, {"type": t, "sig": "", "err": "", "tier": _tier_of(c), "changed": "", "ts": c.get("ts")})
+        if t == "tier_esc":
+            e["type"] = "tier_esc"
+        for f in ("sig", "err", "changed"):
+            if c.get(f):
+                e[f] = c[f]
+    sigs = {}
+    for e in att.values():
+        if e["sig"]:
+            sigs[e["sig"]] = sigs.get(e["sig"], 0) + 1
+    worst = max(sigs.items(), key=lambda kv: kv[1]) if sigs else ("", 0)
+    last = max((e for e in att.values() if e["sig"]), key=lambda e: e["ts"] or "", default=None)
+    cost = sum(c.get("cost_usd") or 0 for c in calls)
+    return {"attempts": len(att), "tier_escalations": sum(1 for e in att.values() if e["type"] == "tier_esc"), "infra": len(infra),
+            "identical": worst[1], "identical_sig": worst[0], "last_sig": last["sig"] if last else "", "last_err": last["err"] if last else "",
+            "cost": round(cost, 4), "minutes": active_minutes(calls, events, meta.get("started")),
+            "types": [e["type"] for e in sorted(att.values(), key=lambda e: e["ts"] or "")],
+            "last_tier": next((e["tier"] for e in sorted(att.values(), key=lambda e: e["ts"] or "", reverse=True) if e["tier"]), None)}
+
+
+def active_minutes(calls, events, started=None):
+    """Minutes somebody was working: the span from the Task's start to its last ledger row, minus the idle gaps (render.idle_minutes: a gap
+    of more than 20 minutes between rows counts as nobody working). Wall clock would count nights and pauses."""
+    from . import render
+    stamps = [t for t in (common.parse_iso(r.get("ts")) for r in [*calls, *events] if r.get("ts")) if t]
+    if not stamps:
+        return 0
+    start = common.parse_iso(started) if started else None
+    if start and start.tzinfo is None:
+        start = start.replace(tzinfo=stamps[0].tzinfo)
+    first = min([*stamps, start] if start else stamps)
+    span = (max(stamps) - first).total_seconds() / 60
+    marker = [{"ts": started}] if start else []
+    return max(0, round(span - render.idle_minutes([*calls, *marker], events)))
+
+
+def used_text(m, lim):
+    """The Task note's budget_used: "2/3 attempts, 31/60 min, $2.10/$6.00", plus the counts that are not zero."""
+    out = [f"{m['attempts']}/{lim['max_attempts']} attempts", f"{m['minutes']}/{lim['max_wall_minutes']:g} min",
+           f"${m['cost']:.2f}/${lim['max_cost_usd']:.2f}"]
+    if m["identical"] > 1:
+        out.append(f"{m['identical']}/{lim['max_identical_errors']} same error")
+    if m["tier_escalations"]:
+        out.append(f"{m['tier_escalations']}/{lim['max_tier_escalations']} tier escalations")
+    if m["infra"]:
+        out.append(f"{m['infra']}/{lim['max_infra_fallthroughs']} infra fall-throughs")
+    return ", ".join(out)
+
+
+def attempt_type(project, task, phase, attempt, tier):
+    """build for the first attempt; tier_esc when this run asks for a stronger tier (a lower number) than the previous attempt used; else retry.
+    Fail-open: anything unreadable is a plain build."""
+    try:
+        m = measure([c for c in ledger.read(project, task) if c.get("kind", "call") == "call"], skip=(phase, attempt))
+        if not m["attempts"]:
+            return "build"
+        return "tier_esc" if m["last_tier"] and tier and tier < m["last_tier"] else "retry"
+    except Exception as ex:
+        common.log_error("budget.attempt_type", ex)
+        return "build"
+
+
+# --- the stop ----------------------------------------------------------------------------------------------------------------------------
+
+def exhausted(m, lim, att_type=None):
+    """(code, filled words) of the first limit this Task has reached, or None. Counts exclude the attempt that is running."""
+    if m["identical"] >= lim["max_identical_errors"]:
+        return "identical_errors", m["identical"]
+    if m["attempts"] >= lim["max_attempts"]:
+        return "attempts", m["attempts"]
+    if att_type == "tier_esc" and m["tier_escalations"] >= lim["max_tier_escalations"]:
+        return "tier_escalations", m["tier_escalations"]
+    if m["infra"] >= lim["max_infra_fallthroughs"]:
+        return "infra", m["infra"]
+    if m["cost"] >= lim["max_cost_usd"]:
+        return "cost", m["cost"]
+    if m["minutes"] >= lim["max_wall_minutes"]:
+        return "time", m["minutes"]
+    return None
+
+
+def escalation_block(project, task, code, m, lim, cause=None):
+    """The stop as at most 10 plain lines: what was attempted, the failing signature in words, a likely cause class, the five options with a
+    recommendation. `cause` (one of CAUSES) overrides the default for the stop; C2 lets the escalation call choose it."""
+    what, dflt = STOPS[code]
+    cause = cause if cause in CAUSES else dflt
+    said = what.format(n=m["identical"] if code == "identical_errors" else m["infra"] if code == "infra" else m["tier_escalations"]
+                       if code == "tier_escalations" else m["minutes"] if code == "time" else m["attempts"], cost=m["cost"],
+                       cap=lim["max_cost_usd"] if code == "cost" else lim["max_wall_minutes"])
+    kinds = ", ".join(t.replace("tier_esc", "tier escalation") for t in m["types"]) or "none"
+    lines = [f"{MARK} ({said}): {project}/{task} needs your decision. Nothing more will run on it.",
+             f"Tried: {m['attempts']} builder attempt(s) ({kinds}); {m['tier_escalations']} tier escalation(s); {m['infra']} infra fall-through(s).",
+             f"Failing: {m['last_err'] or 'no check output was recorded'}" + (f" (signature {m['last_sig']})" if m["last_sig"] else ""),
+             f"Used: {used_text(m, lim)}.",
+             f"Likely cause: {cause}.",
+             "Options: " + "; ".join(f"{i} {o}" for i, o in enumerate(OPTIONS, 1)) + ".",
+             f"Recommend: {RECOMMEND[cause]}. A repeating failure means the approved ticket may be wrong, so change it before building again.",
+             "Your reply is the next action (a number or a word); the decision is recorded in the Task note."]
+    return "\n".join(lines)
+
+
+def refusal(project, task, phase, attempt, tier=None, att_type=None):
+    """None, or the stop for the builder run that is about to start (attempt `attempt` of `phase`). Fail closed: a config that cannot be read
+    or holds a bad [budget] refuses. A Task with no ledger yet is a normal first attempt."""
+    try:
+        cfg = common.load_cfg()
+        lim = defaults(cfg, tier)
+    except Exception as ex:
+        return (f"FAIL: budget: cannot read the failure budget ({type(ex).__name__}: {common.redact(str(ex), 200)}). "
+                "The budget check fails closed; fix [budget] in the forge config and run again")
+    rows = ledger.read(project, task)
+    meta = common.read_json(_meta(project, task), {})
+    m = measure([c for c in rows if c.get("kind", "call") == "call"], [c for c in rows if c.get("kind") == "event"], meta, skip=(phase, attempt))
+    hit = exhausted(m, lim, att_type)
+    return escalation_block(project, task, hit[0], m, lim) if hit else None
+
+
+def _meta(project, task):
+    from . import render
+    return render.meta_path(project, task)
+
+
+def line(project, task, phase, attempt, tier=None):
+    """One budget line for the terminal after an attempt ("budget: 2/3 attempts, ..."), or "" when it cannot be made. Fail-open."""
+    try:
+        rows = ledger.read(project, task)
+        m = measure([c for c in rows if c.get("kind", "call") == "call"], [c for c in rows if c.get("kind") == "event"],
+                    common.read_json(_meta(project, task), {}))
+        return f"budget: {used_text(m, defaults(common.load_cfg(), tier))}"
+    except Exception as ex:
+        common.log_error("budget.line", ex)
+        return ""
+
+
+def halt(project, task, text):
+    """Put a budget stop in the Task note: status blocked, needs_user true (the scheduler stops that Task only), stop_reason po-decision, the
+    block under `## Escalation`, and a loop event for the Failures section. Fail-open: a vault that is down does not turn a stop into a run."""
+    try:
+        from . import tasknote
+        cfg = common.load_cfg()
+        first = text.splitlines()[0] if text else MARK
+        tasknote.update(cfg, project, task, {"status": "blocked", "needs_user": True, "stop_reason": "po-decision",
+                                             "blocked_reason": "HARD: " + first[:200]}, "## Escalation", text.splitlines())
+        ledger.event("build", "budget", "fail", first[:160], project, task)
+    except Exception as ex:
+        common.log_error("budget.halt", ex)
+
+
+def _pct(vals, p):
+    """Nearest-rank percentile (p in 0-100) of a non-empty list."""
+    s = sorted(vals)
+    return s[max(0, math.ceil(p / 100 * len(s)) - 1)]
+
+
+def calibrate(root):
+    """Per-Task and per-tier numbers from a usage ledger tree (`<root>/<project>/<task>.jsonl` + `.meta.json`), for proposals/budget-calibration.md.
+    A Task counts when it has a builder row; its tier is the tier of its last builder row. `done` is a proxy, because the Task note's status is
+    not in the ledger: meta.json has `ended` and the last builder row passed. Returns {"tasks": [...], "tiers": {tier: {...}}, "skipped": n}."""
+    import json, os
+    tasks, skipped = [], 0
+    for proj in sorted(os.listdir(root)):
+        d = os.path.join(root, proj)
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if not fn.endswith(".jsonl"):
+                continue
+            task = fn[:-len(".jsonl")]
+            rows = []
+            for line in open(os.path.join(d, fn)):
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+            calls = [r for r in rows if r.get("kind", "call") == "call"]
+            events = [r for r in rows if r.get("kind") == "event"]
+            builder = sorted((r for r in calls if str(r.get("role", "")).startswith("builder")), key=lambda r: r.get("ts") or "")
+            if not builder:
+                skipped += 1
+                continue
+            meta = common.read_json(os.path.join(d, task + ".meta.json"), {})
+            m = measure(calls, events, meta)
+            tasks.append({"project": proj, "task": task, "tier": _tier_of(builder[-1]), "done": bool(meta.get("ended")) and builder[-1].get("outcome") == "pass",
+                          "attempts": m["attempts"], "fallthroughs": m["infra"], "minutes": m["minutes"], "cost": m["cost"]})
+    tiers = {}
+    for t in sorted({x["tier"] for x in tasks if x["tier"]}):
+        mine = [x for x in tasks if x["tier"] == t]
+        done = [x for x in mine if x["done"]]
+        row = {"tasks": len(mine), "done": len(done), "not_done": len(mine) - len(done)}
+        for key in ("attempts", "fallthroughs", "minutes", "cost"):
+            row[key] = {"median": _pct([x[key] for x in done], 50), "p90": _pct([x[key] for x in done], 90)} if done else None
+        tiers[t] = row
+    return {"tasks": tasks, "tiers": tiers, "skipped": skipped}
+
+
+def from_stderr(err):
+    """The stop block a bin/build run printed, or "" (the runner reads it from the log)."""
+    i = str(err).find(MARK)
+    return str(err)[i:].strip() if i >= 0 else ""
