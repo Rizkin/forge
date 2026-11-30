@@ -51,3 +51,7 @@ Names the spec does not dictate (FORGE_SECRETS, FORGE_PREFLIGHT_TEST, FORGE_TRAN
   - F02/F03: `node_Merge` refuses any head other than `st.verified_sha`, so a C2 re-tier or retry that adds a commit after verification must re-run Verify; `st.verified_sha` is set in `verify_with_tools`.
   - C2's needs_user hard stop should use `hard_stop` (a gate in orchestration runs, `Stopped` otherwise), the path both C11 and F04 already use.
   - The merge adds no new decision for the PO beyond the `force_push` kind rename above.
+
+## checks-per-project-scope brought in (PO approved), 2026-11-30
+- `git log --oneline master..checks-per-project-scope` listed one commit, 6cba24f ("checks: optional per-project scoping for registry entries"). Cherry-picked with -x as ed33417: clean, no conflict, nothing skipped (touches bin/forgelib/checks.py, reference/prerequisites.toml, tests/test_checks.py).
+- `python3 -m pytest tests` once after the pick: 1294 passed, 1 skipped (1292 before plus 2 new tests from the commit); the live-config guard passes.
