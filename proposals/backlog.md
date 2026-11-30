@@ -37,8 +37,14 @@
 ## C12 pinned-copy guard: Astra round-1 major (deferred, pending PO confirmation 2026-11-30; FIXED 2026-11-30 by runbook 3)
 - `bin/forgelib/checks.py`: `live-forge-pinned` compared `git rev-parse forge-stable` with the HEAD commit hash, but an annotated tag makes rev-parse return the tag object's hash, so a clean checkout at the pinned commit reported false drift forever. Deferred as SMALL, pending PO confirmation: the check's own fix text says to create a lightweight tag, the check is optional-level and fails closed. Runbook 3's read-only checker (forge-runbook-2026-11-30c/check-c12.txt) promoted it to MAJOR ("if the guard is ever promoted to required, it blocks a valid pin"), so it was fixed overnight in f6e9dd4: the check now resolves `forge-stable^{commit}` and a red-first test with an annotated tag pins it; decision row in proposals/overnight-decisions.md, pending PO confirmation.
 
-## C6 acceptance: Astra round-2 stage-order major (deferred, pending PO confirmation 2026-11-30)
+## C6 acceptance: Astra round-2 stage-order major (deferred, pending PO confirmation 2026-11-30; FIXED 2026-11-30 in 0ea6e50 — the paragraph now follows step 7)
 - `stages/5-validate.md`: the Story-level flow check (C6) paragraph sits between step 6 (Merge) and step 7 (Record), while `bin/acceptance record/check` refuse until every Task is done, so a session that defers the Task's `status: done` write to step 7 meets a refusal at the paragraph. Deferred as SMALL, pending PO confirmation: `reference/merge-safety.md:11` sets `status: done` at the merge in step 6, before the paragraph (the Command Code checker traced the same wiring and called the order fine), the refusal is fail-closed and names the undone Task, and Stage 6's G4 re-runs `bin/acceptance check` per Story before `bin/signoff`, so nothing releases unverified. Fix when confirmed: move the C6 paragraph after step 7 so the check runs once the last Task is recorded done, keeping Story completion conditional on it (the rewrite in the runbook folder's step7a-fix-build.txt has it).
+
+## C6 stale-pack fix and C12 tag hint: minors (2026-11-30, not reviewed)
+- `bin/forgelib/acceptance.py`: a Task's `updated` is a date, so two edits to a Task on the same day (status unchanged) keep the same digest; the Task's own status and name still bind, and `updated` is what the stage-5 record step writes.
+- `bin/forgelib/acceptance.py`: the binding covers only the examples table and Task rows, not the Story's other body text or a Task's content, so a changed ticket body with the same `updated` is not seen.
+- `bin/forgelib/checks.py`: the tag-move hint is the bare command with the explanation in the detail (the 120-character hint cap); a live path longer than about 85 characters would still cut the end of the command.
+- `README.md` / `reference/prerequisites.toml`: the generated prerequisites text still describes the pin refusal without the tag-move command; `bin/checks --render-docs` writes into the live vault, so it was not run.
 
 ## bin/review
 - `--base` defaults to `main`, but this repo's main branch is `master`.
