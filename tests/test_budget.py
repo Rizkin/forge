@@ -505,6 +505,33 @@ class Standup(unittest.TestCase):
             self.assertIn(want, first)
         self.assertIn('"attempts"', proc.stdout)  # the totals JSON still follows
 
+    def crossed(self, task, rows, extra_cfg=""):
+        """rows: (attempt, ts, cost) builder calls written straight into the ledger; returns crossed_line for the last attempt."""
+        from forgelib import budget, ledger
+        write_cfg(extra_cfg)
+        p = ledger.path("bo", task)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            for att, ts, cost in rows:
+                f.write(json.dumps({"ts": ts, "kind": "call", "project": "bo", "task": task, "phase": "build", "role": "builder:tier2", "group": "g",
+                                    "attempt": att, "outcome": "fail", "cost_usd": cost, "sig": f"{att:016x}", "err": f"e{att}"}) + "\n")
+        return budget.crossed_line("bo", task, "build", rows[-1][0], tier=2)
+
+    def test_a_cost_crossing_is_printed_on_the_attempt_that_crosses_it(self):  # Astra C3 major: before and after shared cost and minutes
+        task = "T-s5"
+        line = self.crossed(task, [(1, "2026-11-30T10:00:00+00:00", 2.0), (2, "2026-11-30T10:10:00+00:00", 2.0)])
+        self.assertIn("crossed", line)
+        self.assertIn("50% of cost", line)  # $2 of $6 is 33% before this attempt, $4 is 66% after
+        self.assertNotIn("100% of cost", line)
+
+    def test_a_minutes_crossing_is_printed_on_the_attempt_that_crosses_it(self):
+        task = "T-s6"
+        line = self.crossed(task, [(1, "2026-11-30T10:00:00+00:00", 0.0), (2, "2026-11-30T10:19:00+00:00", 0.0)])
+        self.assertNotIn("of minutes", line)  # 19 min of 60 is under 50%: control, no false minutes print
+        task = "T-s7"
+        line = self.crossed(task, [(1, "2026-11-30T10:00:00+00:00", 0.0), (2, "2026-11-30T10:19:00+00:00", 0.0)], '[budget]\nmax_wall_minutes = 30\n')
+        self.assertIn("50% of minutes", line)
+
     def test_the_vault_ui_gets_the_new_fields(self):
         from forgelib import uidata
         for f in ("budget_used", "elapsed_min", "last_event", "last_error_signature"):

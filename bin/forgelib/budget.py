@@ -491,7 +491,13 @@ def crossed_line(project, task, phase, attempt, tier=None):
         calls, events = [c for c in rows if c.get("kind", "call") == "call"], [c for c in rows if c.get("kind") == "event"]
         meta = common.read_json(_meta(project, task), {})
         lim = defaults(common.load_cfg(), tier)
-        hit = crossings(measure(calls, events, meta, skip=(phase, attempt)), measure(calls, events, meta), lim)
+        # "Before" is the ledger prefix without this attempt's builder rows (cost and minutes too, not only the attempt counters), and without
+        # the events written since it began.
+        mine = [c for c in calls if str(c.get("role", "")).startswith("builder") and (c.get("phase"), c.get("attempt")) == (phase, attempt)]
+        began = min((c.get("ts") or "" for c in mine), default=None)
+        prior_calls = [c for c in calls if not any(c is m for m in mine)]
+        prior_events = [e for e in events if began is None or (e.get("ts") or "") < began]
+        hit = crossings(measure(prior_calls, prior_events, meta, skip=(phase, attempt)), measure(calls, events, meta), lim)
         return now_line(project, task, tier=tier, stage=note_stage(project, task, phase), crossed=hit) if hit else ""
     except Exception as ex:
         common.log_error("budget.crossed_line", ex)
