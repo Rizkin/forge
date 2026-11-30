@@ -81,6 +81,7 @@ class State:
     prior_findings: str | None = None  # findings.json of the last review, for the delta re-review
     head_before_fix: str | None = None
     pending_fix: str | None = None  # prompt file for the Fix node
+    pending_changed: str | None = None  # what this fix round changes (C2): bin/build refuses a fix with no stated change
     leftovers: int = 0  # review findings that did not need a fix (Follow-ups in the Task note)
     verify_verdict: str | None = None
     verify_notes: list = field(default_factory=list)
@@ -468,8 +469,10 @@ class Runner(NodesMixin):
         with open(self.st.brief) as f:
             return f.read()
 
-    def write_fix_prompt(self, lines):
+    def write_fix_prompt(self, lines, source="problems"):
         st = self.st
+        first = next((x.strip("- ").strip() for x in lines if x.strip("- ").strip() and not x.startswith("The tests fail")), "")
+        st.pending_changed = f"fix round {st.fix_round + 1}: prompt now carries the {source}" + (f" ({first[:50]})" if first else "")
         path = os.path.join(self.dir, f"fix-{st.fix_round + 1}.md")
         with open(path, "w") as f:
             f.write(f"Task {st.task}, fix round {st.fix_round + 1}.\n\nFix only the problems listed below. Change as little as possible. "
@@ -477,7 +480,18 @@ class Runner(NodesMixin):
                     f"\n\nThe original brief, for context only:\n\n{self.brief_text()}\n")
         st.pending_fix = path
 
-    def run_builder(self, prompt_file, phase, max_turns=None, tier=None):
+    def take_changed(self):
+        """A statement the escalation call left in <rundir>/changed (a retry decision); read once, then removed."""
+        path = os.path.join(self.dir, "changed")
+        try:
+            with open(path) as f:
+                text = f.read().strip()
+            os.unlink(path)
+            return text or None
+        except OSError:
+            return None
+
+    def run_builder(self, prompt_file, phase, max_turns=None, tier=None, changed=None):
         st = self.st
         with contextlib.suppress(OSError, ValueError):  # the scheduler's `tier` command drops the new tier here; it applies from this builder run
             with open(os.path.join(self.dir, "tier")) as f:
@@ -485,7 +499,8 @@ class Runner(NodesMixin):
         mt, tool = self.agent_cfg() if st.orch else (None, None)
         argv = [*self.tools.build, "--tier", str(tier or st.tier), "--worktree", st.worktree, "--prompt-file", prompt_file,
                 "--check", st.check, "--project", st.project, "--task", st.task, "--phase", phase]
-        for flag, val in (("--tool", st.tool or tool), ("--model", st.model), ("--scope", st.scope),
+        changed = changed or (st.pending_changed if phase == "fix" else None) or self.take_changed()
+        for flag, val in (("--changed", changed), ("--tool", st.tool or tool), ("--model", st.model), ("--scope", st.scope),
                           ("--max-turns", max_turns or st.max_turns or mt)):
             if val:
                 argv += [flag, str(val)]
@@ -498,6 +513,9 @@ class Runner(NodesMixin):
         st.build_outcome = BUILD_EXIT.get(r.code, f"exit{r.code}")
         if budget.MARK in err:  # bin/build refused on the failure budget and wrote the stop into the Task note (budget.halt)
             first = (budget.from_stderr(err).splitlines() or [budget.MARK])[0]
+            return self.hard_stop(first) if st.orch else self.stop(first)
+        if budget.CHANGE_MARK in err:  # bin/build refused a retry that states no (or a repeated) change
+            first = next((l for l in err.splitlines() if budget.CHANGE_MARK in l), budget.CHANGE_MARK)
             return self.hard_stop(first) if st.orch else self.stop(first)
         if "fix-round cap" in err:
             if st.orch:  # the cap is spent: no more Fix, the verifier judges the head, and the user decides
@@ -549,7 +567,7 @@ class Runner(NodesMixin):
         if self.fix_used() >= st.max_fix:
             return self.hard_stop(f"tests still failing after {st.max_fix} fix rounds", on_approve=self.to("Verify") or self.cur["id"])
         tail = "\n".join(common.redact(line) for line in r.out.splitlines()[-80:])
-        self.write_fix_prompt(["The tests fail. Output tail:", tail])
+        self.write_fix_prompt(["The tests fail. Output tail:", tail], "failing check output")
         return "fail", "Fix"
 
     def node_Review(self):
@@ -591,7 +609,7 @@ class Runner(NodesMixin):
         if self.fix_used() >= st.max_fix:  # at the cap rebuild nothing: the verifier judges the current head
             return "fix_required_at_cap", "NEXT"
         self.write_fix_prompt([f"- [{x['severity']}] {x['file']}:{x['line']} {x['claim']} (evidence: {x['evidence'] or 'none'})"
-                               for x in blocking])
+                               for x in blocking], "review findings")
         return "fix_required", "Fix"
 
     def node_Fix(self):
@@ -643,7 +661,7 @@ class Runner(NodesMixin):
             return self.ready(verdict)
         if st.fix_round >= st.max_fix:
             return self.stop("verifier FAIL at the fix-round cap")
-        self.write_fix_prompt([f"- {x}" for x in reasons])
+        self.write_fix_prompt([f"- {x}" for x in reasons], "verifier reasons")
         return "FAIL", "Fix"
 
     def ready(self, outcome):

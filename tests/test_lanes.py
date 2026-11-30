@@ -54,6 +54,13 @@ class FakeLauncher:
         return [r for r in self.runs if r["task"] == tid][-1]
 
 
+def diagnosis(word="retry", change="the brief now names the failing import and the exact file to edit", cause="spec ambiguous",
+              hypotheses=("the brief never says which module owns the parser", "the test fixture is stale", "the check runs from the wrong directory")):
+    """A well-formed escalation reply (C2): 2-3 ranked hypotheses, then DECISION, CAUSE and CHANGE."""
+    lines = [f"{i}. {h}" for i, h in enumerate(hypotheses, 1)]
+    return "\n".join(lines + [f"DECISION: {word}", f"CAUSE: {cause} - the failing output points at the brief, not the code", f"CHANGE: {change}"])
+
+
 class FakeOpus:
     def __init__(self, *replies):
         self.replies, self.prompts, self.envs = list(replies), [], []
@@ -61,7 +68,7 @@ class FakeOpus:
     def ask(self, prompt, cwd, env):
         self.prompts.append(prompt)
         self.envs.append(env)
-        r = self.replies.pop(0) if self.replies else (0, "DECISION: retry\nok")
+        r = self.replies.pop(0) if self.replies else (0, diagnosis())
         if isinstance(r, Exception):
             raise r
         return r
@@ -548,8 +555,8 @@ class Recovery(Case):
 # ---- rows 9, 10, D11: escalation
 
 class Escalation(Case):
-    def fail(self, log="boom", reason="tests still failing after 3 fix rounds"):
-        self.add("T-1", _body="")
+    def task_fails(self, log="boom", reason="tests still failing after 3 fix rounds", **fm):
+        self.add("T-1", _body="", **fm)
         self.cfg["lanes"]["p"]["task_timeout_s"] = 10 ** 9
         self.lanes()
         self.tick()
@@ -557,33 +564,122 @@ class Escalation(Case):
         self.tick(advance=1)
 
     def test_the_first_failure_asks_opus_once_and_the_count_is_written(self):
-        self.fail()
+        self.task_fails()
         self.assertEqual(len(self.opus.prompts), 1)
         fm = self.fm("T-1")
         self.assertEqual((fm["status"], fm["escalations"]), ("todo", 1))
 
     def test_each_decision_word(self):
-        for word, status, tier, needs in (("retry", "todo", 2, False), ("re-tier", "todo", 3, False), ("split", "blocked", 2, True),
+        for word, status, tier, needs in (("retry", "todo", 2, False), ("re-tier", "todo", 1, False), ("split", "blocked", 2, True),
                                           ("re-spec", "blocked", 2, True), ("park", "blocked", 2, True)):
             self.setUp()
-            self.opus = FakeOpus((0, f"DECISION: {word}\nbecause"))
-            self.fail()
+            self.opus = FakeOpus((0, diagnosis(word)))
+            self.task_fails()
             fm = self.fm("T-1")
+            self.assertEqual(len(self.opus.prompts), 1, word)
             self.assertEqual((fm["status"], fm["tier"], fm.get("needs_user", False)), (status, tier, needs), word)
             if needs:
                 self.assertEqual(fm["blocked_reason"], f"HARD: Opus decided {word}")
 
     def test_an_unparseable_reply_hard_blocks_and_the_record_says_so(self):
         self.opus = FakeOpus((0, "I think you should try again."))
-        self.fail()
+        self.task_fails()
         fm = self.fm("T-1")
         self.assertEqual((fm["status"], fm["needs_user"]), ("blocked", True))
         self.assertIn("unparseable", fm["blocked_reason"])
 
-    def test_the_decision_line_must_be_the_first_line(self):
-        self.opus = FakeOpus((0, "Maybe retry? DECISION: retry\nDECISION: park"))
-        self.fail()
+    def test_the_decision_must_start_its_own_line(self):
+        self.opus = FakeOpus((0, "1. a thing\n2. another thing\nMaybe retry? DECISION: retry\nDECISION: park"))
+        self.task_fails()
         self.assertEqual(self.fm("T-1")["status"], "blocked")
+
+    # ---- C2: diagnose with hypotheses, change before retry, escalate UP
+
+    def test_a_reply_with_one_hypothesis_is_unparseable_and_goes_to_the_po(self):
+        self.opus = FakeOpus((0, diagnosis("retry", hypotheses=("only one idea",))))
+        self.task_fails()
+        fm = self.fm("T-1")
+        self.assertEqual((fm["status"], fm["needs_user"], fm["stop_reason"]), ("blocked", True, "po-decision"))
+        self.assertIn("unparseable", fm["blocked_reason"])
+        self.assertIn("## Escalation", self.body("T-1"))
+
+    def test_a_reply_with_no_hypotheses_never_retries(self):
+        self.opus = FakeOpus((0, "DECISION: retry\nCHANGE: try again with a different prompt please"))
+        self.task_fails()
+        self.assertEqual(self.fm("T-1")["status"], "blocked")
+
+    def test_retry_with_no_stated_change_is_refused(self):
+        self.opus = FakeOpus((0, diagnosis("retry", change="none")))
+        self.task_fails()
+        fm = self.fm("T-1")
+        self.assertEqual((fm["status"], fm["needs_user"]), ("blocked", True))
+        self.assertIn("without saying what changes", self.body("T-1"))
+        self.assertEqual(self.launcher.tasks().count("T-1"), 1, "no second run was started")
+
+    def test_retry_writes_the_stated_change_for_the_runner(self):
+        self.opus = FakeOpus((0, diagnosis("retry", change="the brief now names the failing import and the file")))
+        self.task_fails()
+        path = os.path.join(runner.run_dir("p", "T-1"), "changed")
+        self.assertIn("names the failing import", open(path).read())
+
+    def test_re_tier_goes_up_one_step_and_states_the_move(self):
+        self.opus = FakeOpus((0, diagnosis("re-tier")))
+        self.task_fails()
+        self.assertEqual(self.fm("T-1")["tier"], 1)
+        self.assertIn("tier 2 to tier 1", open(os.path.join(runner.run_dir("p", "T-1"), "changed")).read())
+
+    def test_a_task_the_escalation_moved_to_tier_1_actually_launches(self):
+        self.opus = FakeOpus((0, diagnosis("re-tier")))
+        self.task_fails()
+        self.tick(2)
+        self.assertEqual(self.fm("T-1")["tier"], 1)
+        self.assertEqual(self.launcher.tasks().count("T-1"), 2, "it ran again, on tier 1, though tier_caps has no entry for 1")
+        self.assertNotIn("T-1", self.L.s["refusals"])
+
+    def test_re_tier_from_the_strongest_tier_has_nowhere_to_go_and_is_a_po_stop(self):
+        self.add("T-1", tier=1)
+        self.lanes()
+        self.L.apply_decision(self.L.tasks()["T-1"], lanes.parse_reply(diagnosis("re-tier")), "boom", "")
+        fm = self.fm("T-1")
+        self.assertEqual((fm["status"], fm["needs_user"], fm["tier"]), ("blocked", True, 1))
+        self.assertIn("strongest tier", self.body("T-1"))
+
+    def test_re_tier_never_goes_down_and_stops_when_the_tier_escalation_is_spent(self):
+        from forgelib import ledger
+        ledger.log("build", "builder:tier2", "cli:x", model="m", project="p", task="T-1", attempt=2, outcome="fail", att_type="tier_esc",
+                   changed="moved the builder up a tier for the second try")
+        self.opus = FakeOpus((0, diagnosis("re-tier")))
+        self.task_fails()
+        fm = self.fm("T-1")
+        self.assertEqual((fm["status"], fm["needs_user"], fm["tier"]), ("blocked", True, 2))
+
+    def test_every_po_stop_carries_the_escalation_block_with_a_cause_from_the_five(self):
+        for word in ("split", "re-spec", "park"):
+            self.setUp()
+            self.opus = FakeOpus((0, diagnosis(word, cause="missing dependency or access")))
+            self.task_fails()
+            body = self.body("T-1")
+            self.assertIn("## Escalation", body, word)
+            self.assertIn("Likely cause: missing dependency or access", body, word)
+            self.assertIn("Options: 1 split; 2 re-scope; 3 simplify; 4 defer; 5 kill.", body, word)
+            self.assertEqual(self.fm("T-1")["stop_reason"], "po-decision", word)
+            self.assertTrue(os.path.exists(os.path.join(self.pdir, "escalations", "T-1.md")), word)
+
+    def test_the_block_is_at_most_ten_lines_and_is_printed(self):
+        import contextlib, io
+        buf = io.StringIO()
+        self.opus = FakeOpus((0, diagnosis("split")))
+        with contextlib.redirect_stdout(buf):
+            self.task_fails()
+        block = [l for l in buf.getvalue().splitlines() if l]
+        self.assertTrue(any(l.startswith("BUDGET STOP") for l in block))
+        self.assertLessEqual(len(block), 10)
+
+    def test_the_escalation_prompt_asks_for_hypotheses_cause_and_change_and_shows_the_history(self):
+        self.task_fails()
+        p = self.opus.prompts[0]
+        for need in ("2-3 ranked", "CAUSE:", "CHANGE:", *__import__("forgelib.budget", fromlist=["x"]).CAUSES):
+            self.assertIn(need, p)
 
     def test_a_second_failure_never_calls_opus_and_hard_blocks(self):
         self.add("T-1", escalations=1)
@@ -623,14 +719,14 @@ class Escalation(Case):
         self.assertLessEqual(len(tail_part.strip()), lanes.TAIL_CAP)
 
     def test_the_escalation_call_gets_the_filtered_environment_and_no_bash_timeouts(self):
-        self.fail()
+        self.task_fails()
         env = self.opus.envs[0]
         self.assertNotIn("BASH_DEFAULT_TIMEOUT_MS", env)
         self.assertEqual([k for k in env if k.endswith(("_KEY", "_TOKEN", "_SECRET"))], [])
 
     def test_a_failed_opus_call_is_not_a_decision_and_costs_no_escalation_and_the_task_is_held(self):
-        self.opus = FakeOpus((1, ""), (0, "DECISION: retry\nok"))
-        self.fail()
+        self.opus = FakeOpus((1, ""), (0, diagnosis()))
+        self.task_fails()
         self.assertEqual(self.fm("T-1")["escalations"] if "escalations" in self.fm("T-1") else 0, 0)
         self.assertIn("T-1", self.L.s["pending_escalations"])
         self.tick(3)
@@ -643,7 +739,7 @@ class Escalation(Case):
 
     def test_three_failed_calls_block_the_task_with_a_visible_cause(self):
         self.opus = FakeOpus((1, ""), (1, ""), (1, ""))
-        self.fail()
+        self.task_fails()
         self.clock.t += 900
         self.tick()
         self.clock.t += 3600
@@ -653,8 +749,8 @@ class Escalation(Case):
         self.assertIn("failed three times", fm["blocked_reason"])
 
     def test_the_second_backoff_is_one_hour(self):
-        self.opus = FakeOpus((1, ""), (1, ""), (0, "DECISION: retry\nok"))
-        self.fail()
+        self.opus = FakeOpus((1, ""), (1, ""), (0, diagnosis()))
+        self.task_fails()
         self.clock.t += 900
         self.tick()
         p = self.L.s["pending_escalations"]["T-1"]
@@ -662,7 +758,7 @@ class Escalation(Case):
 
     def test_a_user_setting_needs_user_during_the_wait_drops_the_retry(self):
         self.opus = FakeOpus((1, ""))
-        self.fail()
+        self.task_fails()
         path = os.path.join(self.pdir, "tasks", "T-1-thing.md")
         open(path, "w").write(open(path).read().replace("status: todo", "status: todo\nneeds_user: true"))
         self.clock.t += 900
@@ -689,7 +785,9 @@ class Escalation(Case):
         self.assertEqual(self.opus.prompts, [])
         self.assertIn("T-1", self.L.s["awaiting"])
         self.assertEqual(self.launcher.tasks(), ["T-1"], "and it is not started again while it waits")
-        self.assertEqual(self.L.lane_states[1], ("idle", None, "needs_user"))
+        # this fake never writes the gate into the note, so the Task still reads todo and is not ready: "blocker" (the old "needs_user"
+        # expectation sat behind Escalation.fail() shadowing unittest's fail(), so it never ran)
+        self.assertEqual(self.L.lane_states[1], ("idle", None, "blocker"))
 
     def test_a_runner_that_cannot_be_started_is_a_refusal_not_a_crashed_pass(self):
         class Broken:

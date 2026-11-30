@@ -58,6 +58,7 @@ def fakes(d, build_exit=0, build_green=True, reviews=("clean",), verdicts=("PASS
         args = sys.argv[1:]
         wt, phase = args[args.index("--worktree") + 1], args[args.index("--phase") + 1]
         open(D + "/build.calls", "a").write(phase + "\\n")
+        open(D + "/build.argv", "a").write(json.dumps(args) + "\\n")
         open(D + "/build.env", "w").write(json.dumps({{k: os.environ.get(k) for k in ("FORGE_PARENT_SPAN", "FORGE_RUN_ID", "FORGE_OWNER_PID")}}))
         n = len(open(D + "/build.calls").read().split())
         print("builder_family: fakefam (pass as bin/review --builder)", file=sys.stderr)
@@ -156,6 +157,30 @@ class Sequence(unittest.TestCase):
         self.assertIn("--since", second)
         self.assertIn("--prior", second)
         self.assertEqual(stages(st), ["Preflight", "Build", "Check", "Review", "Fix", "Check", "Review", "Verify"])
+
+    def test_fix_round_passes_a_stated_change_to_the_builder(self):
+        """C2: bin/build refuses a fix with no stated change, so the runner must say what the round changes."""
+        d, st, rd = make()
+        go(d, st, rd, reviews=("fix", "clean"))
+        argvs = [json.loads(l) for l in open(os.path.join(d, "build.argv")).read().splitlines()]
+        self.assertNotIn("--changed", argvs[0])
+        fix = argvs[1]
+        self.assertIn("--changed", fix)
+        self.assertIn("review findings", fix[fix.index("--changed") + 1])
+
+    def test_a_refused_retry_is_a_stop_not_a_loop(self):
+        d, st, rd = make()
+        fk = fakes(d)
+        refuse = fake(d, "refuse.py", """
+            print("FAIL: RETRY REFUSED: rt/T fix attempt 2 is a retry and states no change.", file=sys.stderr)
+            sys.exit(1)
+        """)
+        fk.build = [sys.executable, refuse]
+        rn = runner.Runner(st, rd, fk)
+        rn.save()
+        rn.run()
+        self.assertEqual(st.stage, "Stopped")
+        self.assertIn("RETRY REFUSED", st.stop_reason)
 
     def test_fix_prompt_carries_findings_and_the_brief(self):
         d, st, rd = make()

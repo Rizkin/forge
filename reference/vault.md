@@ -64,7 +64,7 @@ last_event: ""       # newest ledger row: time, role, outcome
 Scheduler fields (written by `bin/lanes` and `bin/runner` through the vault's hash guard, read by `forgelib/vault.py:lane_fields`; a wrong shape counts as the default):
 ```
 needs_user: false        # true = a person must decide; the scheduler never launches, relaunches, recovers or escalates it
-escalations: 0           # Opus escalations spent (0 or 1); counted before the call, so a crash cannot grant a second
+escalations: 0           # Opus escalations spent (0 or 1); counted before the call, so a crash cannot grant a second. The reply needs 2-3 hypotheses and a stated change for a retry (README, "Change before retry")
 lane_relaunches: 0       # times a runner that died mid-Task was started again (hard block at 2)
 data_gate: ""            # a project marker, never a path: the Task writes a data gate that `[lanes.<project>].gate_check` reads
 wave: 1                  # free-form planning label; shown, never acted on

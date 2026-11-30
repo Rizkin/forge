@@ -31,7 +31,19 @@ STOPS = {"identical_errors": ("the same error {n} times", "spec ambiguous"),
          "tier_escalations": ("{n} tier escalation already spent", "beyond model capability"),
          "infra": ("{n} infra fall-throughs (quota, rate limit or outage)", "environment"),
          "cost": ("${cost:.2f} spent against a ${cap:.2f} ceiling", "ticket too big"),
-         "time": ("{n} active minutes against a {cap} minute ceiling", "ticket too big")}
+         "time": ("{n} active minutes against a {cap} minute ceiling", "ticket too big"),
+         # C2: the stops that come from the escalation call, not from a count
+         "no_change": ("a retry was proposed without saying what changes", "spec ambiguous"),
+         "no_stronger_tier": ("the Task is already on the strongest tier, so there is nowhere up to go", "beyond model capability"),
+         "unparseable": ("the diagnosis came back without 2-3 ranked hypotheses and a DECISION line", "environment"),
+         "decision": ("the diagnosis decided {word}", None),
+         "repeat": ("a second failure after the diagnosis had already decided once", "beyond model capability"),
+         "runner_died": ("the runner process died repeatedly", "environment"),
+         "diagnosis_down": ("the diagnosis call failed three times", "environment"),
+         "config": ("the failure budget could not be read, so no stronger tier is tried", "environment")}
+DECISION_CAUSE = {"split": "ticket too big", "re-spec": "spec ambiguous", "park": "missing dependency or access"}
+DECISION_OPTION = {"split": "split", "re-spec": "re-scope", "park": "defer"}
+CHANGE_MARK = "RETRY REFUSED"  # first words of a refused retry on stderr; the runner greps it like MARK
 
 
 def _num(key, v):
@@ -140,10 +152,8 @@ def _tier_of(row):
     return int(m.group(1)) if m else None
 
 
-def measure(calls, events=(), meta=None, skip=None):
-    """The counts for a Task from its ledger rows. `skip` is one (phase, attempt) left out: the attempt that is running now, whose own rows
-    must not count against the run that is writing them (a fall-through or bin/ralph chain shares its attempt)."""
-    meta = meta or {}
+def _attempts(calls, skip=None):
+    """({(phase, attempt): {type, sig, err, tier, changed, ts}}, set of infra rows) from a Task's ledger calls; `skip` is one (phase, attempt)."""
     builder = [c for c in calls if str(c.get("role", "")).startswith("builder")]
     att, infra = {}, set()
     for c in sorted(builder, key=lambda r: r.get("ts") or ""):
@@ -160,6 +170,14 @@ def measure(calls, events=(), meta=None, skip=None):
         for f in ("sig", "err", "changed"):
             if c.get(f):
                 e[f] = c[f]
+    return att, infra
+
+
+def measure(calls, events=(), meta=None, skip=None):
+    """The counts for a Task from its ledger rows. `skip` is one (phase, attempt) left out: the attempt that is running now, whose own rows
+    must not count against the run that is writing them (a fall-through or bin/ralph chain shares its attempt)."""
+    meta = meta or {}
+    att, infra = _attempts(calls, skip)
     sigs = {}
     for e in att.values():
         if e["sig"]:
@@ -235,24 +253,45 @@ def exhausted(m, lim, att_type=None):
     return None
 
 
-def escalation_block(project, task, code, m, lim, cause=None):
-    """The stop as at most 10 plain lines: what was attempted, the failing signature in words, a likely cause class, the five options with a
-    recommendation. `cause` (one of CAUSES) overrides the default for the stop; C2 lets the escalation call choose it."""
+def escalation_block(project, task, code, m, lim, cause=None, why="", recommend=None, diagnosis="", word=""):
+    """The stop as at most 10 plain lines: what was attempted, the failing signature in words, the top hypothesis (when there is a diagnosis),
+    a likely cause class from the fixed five with its one justifying line, the five options with a recommendation. `cause` (one of CAUSES)
+    and `why` come from the escalation call (C2); an unknown cause falls back to the stop's own default. `recommend` is one of OPTIONS."""
     what, dflt = STOPS[code]
-    cause = cause if cause in CAUSES else dflt
-    said = what.format(n=m["identical"] if code == "identical_errors" else m["infra"] if code == "infra" else m["tier_escalations"]
-                       if code == "tier_escalations" else m["minutes"] if code == "time" else m["attempts"], cost=m["cost"],
-                       cap=lim["max_cost_usd"] if code == "cost" else lim["max_wall_minutes"])
+    cause = cause if cause in CAUSES else (dflt or DECISION_CAUSE.get(word, "beyond model capability"))
+    n = {"identical_errors": m["identical"], "infra": m["infra"], "tier_escalations": m["tier_escalations"], "time": m["minutes"]}.get(code, m["attempts"])
+    said = what.format(n=n, cost=m["cost"], cap=lim["max_cost_usd"] if code == "cost" else lim["max_wall_minutes"], word=word or "something else")
     kinds = ", ".join(t.replace("tier_esc", "tier escalation") for t in m["types"]) or "none"
+    rec = recommend if recommend in OPTIONS else DECISION_OPTION.get(word) or RECOMMEND[cause]
     lines = [f"{MARK} ({said}): {project}/{task} needs your decision. Nothing more will run on it.",
              f"Tried: {m['attempts']} builder attempt(s) ({kinds}); {m['tier_escalations']} tier escalation(s); {m['infra']} infra fall-through(s).",
-             f"Failing: {m['last_err'] or 'no check output was recorded'}" + (f" (signature {m['last_sig']})" if m["last_sig"] else ""),
-             f"Used: {used_text(m, lim)}.",
-             f"Likely cause: {cause}.",
-             "Options: " + "; ".join(f"{i} {o}" for i, o in enumerate(OPTIONS, 1)) + ".",
-             f"Recommend: {RECOMMEND[cause]}. A repeating failure means the approved ticket may be wrong, so change it before building again.",
-             "Your reply is the next action (a number or a word); the decision is recorded in the Task note."]
+             f"Failing: {m['last_err'] or 'no check output was recorded'}" + (f" (signature {m['last_sig']})" if m["last_sig"] else "")]
+    if diagnosis:
+        lines.append(f"Diagnosis, top hypothesis: {common.redact(' '.join(str(diagnosis).split()), 160)}")
+    lines += [f"Used: {used_text(m, lim)}.",
+              f"Likely cause: {cause}" + (f" ({common.redact(' '.join(str(why).split()), 160)})" if why else "") + ".",
+              "Options: " + "; ".join(f"{i} {o}" for i, o in enumerate(OPTIONS, 1)) + ".",
+              f"Recommend: {rec}. A repeating failure means the approved ticket may be wrong, so change it before building again.",
+              "Your reply is the next action (a number or a word); the decision is recorded in the Task note."]
     return "\n".join(lines)
+
+
+def _facts(project, task, skip=None):
+    """measure() for a Task from its ledger and meta.json (the same inputs the refusal and the escalation use)."""
+    rows = ledger.read(project, task)
+    return measure([c for c in rows if c.get("kind", "call") == "call"], [c for c in rows if c.get("kind") == "event"],
+                   common.read_json(_meta(project, task), {}), skip=skip)
+
+
+def stop_block(project, task, code, tier=None, cfg=None, **kw):
+    """escalation_block for a Task, with the counts read from its ledger. Fail-open on the counts: a ledger or config that cannot be read
+    still gives a block (zero counts, default limits), because the stop itself has already been decided by the caller."""
+    try:
+        m, lim = _facts(project, task), defaults(common.load_cfg() if cfg is None else cfg, tier)
+    except Exception as ex:
+        common.log_error("budget.stop_block", ex)
+        m, lim = measure([]), dict(DEFAULTS)
+    return escalation_block(project, task, code, m, lim, **kw)
 
 
 def refusal(project, task, phase, attempt, tier=None, att_type=None):
@@ -264,11 +303,92 @@ def refusal(project, task, phase, attempt, tier=None, att_type=None):
     except Exception as ex:
         return (f"FAIL: budget: cannot read the failure budget ({type(ex).__name__}: {common.redact(str(ex), 200)}). "
                 "The budget check fails closed; fix [budget] in the forge config and run again")
-    rows = ledger.read(project, task)
-    meta = common.read_json(_meta(project, task), {})
-    m = measure([c for c in rows if c.get("kind", "call") == "call"], [c for c in rows if c.get("kind") == "event"], meta, skip=(phase, attempt))
+    m = _facts(project, task, skip=(phase, attempt))
     hit = exhausted(m, lim, att_type)
     return escalation_block(project, task, hit[0], m, lim) if hit else None
+
+
+# --- C2: change before retry, escalate up ------------------------------------------------------------------------------------------------
+
+_NO_CHANGE = re.compile(r"(?:none|n/?a|nothing|no changes?|unchanged|same|same as before|tbd|todo|-+|\.+|(?:re-?try|try|run|rerun)(?: it)?(?: again)?|again)", re.I)
+
+
+def stated(text):
+    """The stated change, cleaned to one redacted line of at most 120 characters; "" when it says nothing (empty, a placeholder like "none" or
+    "same", or too short to name anything)."""
+    t = common.redact(" ".join(str(text or "").split()), 120)
+    return "" if _NO_CHANGE.fullmatch(t.strip(" .!;:")) or len(re.findall(r"\w", t)) < 6 else t
+
+
+def needs_change(phase, att_type):
+    """True for a run that retries: a fix round, or any attempt after the first (a retry or a tier escalation)."""
+    return phase == "fix" or att_type in ("retry", "tier_esc")
+
+
+def _same(a, b):
+    return re.sub(r"\W+", " ", str(a).lower()).strip() == re.sub(r"\W+", " ", str(b).lower()).strip()
+
+
+def change_problem(project, task, phase, attempt, att_type, changed):
+    """None, or the plain-words refusal of a retry whose record states no change: a retry is allowed only when it says what is different this
+    time (new diagnostic evidence, a narrowed scope, a different approach, or added context), and the same statement twice is no change.
+    Ad-hoc runs and first attempts are exempt. The attempt that is running is left out of the comparison (a fall-through chain shares it)."""
+    from . import gates
+    if gates.adhoc(project, task) or not needs_change(phase, att_type):
+        return None
+    text = stated(changed)
+    if not text:
+        return (f"FAIL: {CHANGE_MARK}: {project}/{task} {phase} attempt {attempt} is a retry and states no change. Pass --changed \"<what is "
+                "different this time: new diagnostic evidence, a narrowed scope, a different approach, or added context>\". The same ticket "
+                "run again unchanged is how a Task loops.")
+    try:
+        att, _ = _attempts([c for c in ledger.read(project, task) if c.get("kind", "call") == "call"], skip=(phase, attempt))
+    except Exception as ex:
+        common.log_error("budget.change_problem", ex)
+        return None
+    if any(e["changed"] and _same(e["changed"], text) for e in att.values()):
+        return (f"FAIL: {CHANGE_MARK}: {project}/{task} {phase} attempt {attempt} repeats the change an earlier attempt already stated "
+                f"({text!r}). Say what is different this time, or the Task goes to the product owner.")
+    return None
+
+
+def history(calls, limit=6):
+    """The last attempts as plain lines for the escalation call: type, tier, what changed, how it failed."""
+    att, _ = _attempts(calls)
+    out = []
+    for i, e in enumerate(sorted(att.values(), key=lambda e: e["ts"] or ""), 1):
+        out.append(f"attempt {i} ({e['type'].replace('tier_esc', 'tier escalation')}, tier {e['tier'] or '?'}): "
+                   + (f"changed: {e['changed']}; " if e["changed"] else "no change stated; ")
+                   + (f"failed: {e['err']}" if e["err"] else "no check output recorded"))
+    return out[-limit:]
+
+
+def task_history(project, task):
+    """history() for a Task, from its ledger. Fail-open: [] when it cannot be read."""
+    try:
+        return history([c for c in ledger.read(project, task) if c.get("kind", "call") == "call"])
+    except Exception as ex:
+        common.log_error("budget.task_history", ex)
+        return []
+
+
+def tier_up(project, task, tier, cfg=None):
+    """(new_tier, None) for one step to a strictly stronger tier (1 is strongest, 4 weakest), or (None, stop code) when there is none or the
+    escalation is not allowed: the stronger tier's own [budget] caps (max_tier_escalations, attempts, cost, minutes, same error) decide, and a
+    budget that cannot be read stops (fail closed). cmd_tier, a person's choice, does not come through here."""
+    try:
+        t = int(tier)
+    except (TypeError, ValueError):
+        return None, "no_stronger_tier"
+    if t <= 1:
+        return None, "no_stronger_tier"
+    try:
+        lim = defaults(common.load_cfg() if cfg is None else cfg, t - 1)
+        hit = exhausted(_facts(project, task), lim, "tier_esc")
+    except Exception as ex:
+        common.log_error("budget.tier_up", ex)
+        return None, "config"
+    return (None, hit[0]) if hit else (t - 1, None)
 
 
 def _meta(project, task):

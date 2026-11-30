@@ -161,7 +161,7 @@ class BuildEvents(unittest.TestCase):
         self.assertEqual(one("T-ev3", "step.build")["attrs"]["outcome"], "incomplete")
 
     def test_a_fix_phase_is_a_step_fix_with_its_round(self):
-        proc, out, err, _ = self.run_build("T-ev4", [{"result": "ok"}], "--phase", "fix")
+        proc, out, err, _ = self.run_build("T-ev4", [{"result": "ok"}], "--phase", "fix", "--changed", "the fix prompt now lists the failing test output")
         self.assertEqual(proc.returncode, 0, err + out)
         self.assertEqual(one("T-ev4", "step.fix")["attrs"]["fix_round"], 1)
 

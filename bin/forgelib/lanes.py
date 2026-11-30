@@ -14,7 +14,7 @@ $FORGE_STATE_DIR/lanes/<project>/state.json. Commands arrive as JSON files in ..
 import contextlib, datetime, fcntl, hashlib, json, os, re, signal, subprocess, threading, time
 from zoneinfo import ZoneInfo
 
-from . import common, events, lanechores, ledger, orchestration, reap, runner, tasknote, vault
+from . import budget, common, events, lanechores, ledger, orchestration, reap, runner, tasknote, vault
 
 MAX_LANE_RELAUNCHES = 2
 TICK_S, INBOX_S, STATUS_S = 30.0, 5.0, 300.0
@@ -91,11 +91,37 @@ def newest_nvm_bin(home=None):
 
 
 def parse_decision(text):
-    for line in (text or "").splitlines():
-        if line.strip():
-            m = re.match(r"^DECISION:\s*([A-Za-z-]+)", line.strip())
-            return m.group(1).lower() if m else None
-    return None
+    """The decision word of a reply, or None. The DECISION line starts its own line, after the ranked hypotheses (parse_reply)."""
+    return (parse_reply(text) or {}).get("word")
+
+
+HYPOTHESIS = re.compile(r"^\s*(\d+)[.)]\s+(\S.*)$")
+
+
+def parse_reply(text):
+    """The escalation call's reply (C2) as {hypotheses, word, cause, why, change}, or None when it has no DECISION line at the start of a line
+    or fewer than 2 / more than 3 numbered hypotheses before it. CAUSE is `CAUSE: <one of the five> - <why>`; CHANGE says what is different
+    next time. A reply without ranked hypotheses is unparseable: it goes to the PO, never to a retry."""
+    lines = (text or "").splitlines()
+    at = next((i for i, l in enumerate(lines) if re.match(r"^DECISION:\s*[A-Za-z-]+", l)), None)
+    if at is None:
+        return None
+    hyps = [m.group(2).strip() for m in map(HYPOTHESIS.match, lines[:at]) if m]
+    if not 2 <= len(hyps) <= 3:
+        return None
+    out = {"hypotheses": hyps, "word": re.match(r"^DECISION:\s*([A-Za-z-]+)", lines[at]).group(1).lower(), "cause": None, "why": "", "change": ""}
+    for l in lines[at + 1:]:
+        m = re.match(r"^(CAUSE|CHANGE):\s*(.*)$", l)
+        if not m:
+            continue
+        if m.group(1) == "CHANGE":
+            out["change"] = out["change"] or m.group(2).strip()
+        elif out["cause"] is None:
+            body = m.group(2).strip()
+            cause = next((c for c in budget.CAUSES if body.lower().startswith(c)), None)
+            out["cause"] = cause or ""
+            out["why"] = re.sub(r"^[\s:;,.\-–—]+", "", body[len(cause):]) if cause else body
+    return out
 
 
 def lock_free(rundir):
@@ -274,7 +300,7 @@ class Lanes:
         self.llm_loop, self.last_llm_loop = llm_loop, -LLM_LOOP_S
         s = common.read_json(os.path.join(self.dir, "state.json"), {})
         self.s = {"paused_until": 0.0, "usage_limit_hit": False, "limited": [], "pending_escalations": {}, "escalation_failures": {}, "stalled": [],
-                  "recovered": [], "paused_tasks": [], "awaiting": [], "refusals": {}, "last_checks": 0.0, "checks_failed": "", "adopt": {}, "relaunch": [],
+                  "recovered": [], "paused_tasks": [], "awaiting": [], "refusals": {}, "last_checks": 0.0, "checks_failed": "", "adopt": {}, "relaunch": [], "granted": {},
                   **{k: v for k, v in s.items()}}
         self.adopt()
 
@@ -580,7 +606,7 @@ class Lanes:
         with contextlib.suppress(OSError), open(os.path.join(self.dir, "crashes.log"), "a") as f:
             f.write(f"{common.iso()} {tid} exit {rc} at node {stage} (relaunches so far {t['lane_relaunches']})\n")
         if t["lane_relaunches"] >= MAX_LANE_RELAUNCHES:
-            self.hard_block(t, f"the runner died {t['lane_relaunches'] + 1} times", f"died at node {stage}")
+            self.hard_block(t, f"the runner died {t['lane_relaunches'] + 1} times", f"died at node {stage}", "runner_died")
             return
         self.write(tid, {"lane_relaunches": t["lane_relaunches"] + 1})
         if tid not in self.s["relaunch"]:
@@ -635,14 +661,18 @@ class Lanes:
     def escalate(self, t, issue, tail):
         tid = t["id"]
         if t["escalations"] >= 1:
-            self.hard_block(t, "second failure after an Opus decision", issue)
+            self.hard_block(t, "second failure after an Opus decision", issue, "repeat")
             return
         self.write(tid, {"escalations": t["escalations"] + 1})  # counted before the call, so a crash cannot grant a second
         self.s["pending_escalations"].pop(tid, None)
-        prompt = ("ESCALATION\nA Forge Task's runner stopped. Decide what happens next. You have no tools and cannot look at "
-                  "anything else: answer from the text below. Reply with a first line `DECISION: <word>` where word is one of "
-                  "retry, re-tier, split, re-spec, park, then a short reason.\n\n"
-                  f"ISSUE: {common.redact(issue, 400)}\n\nTASK NOTE:\n{common.redact_block(self.note_text(t), NOTE_CAP)}\n\n"
+        attempts = "\n".join(common.redact(x, 300) for x in budget.task_history(self.project, tid)) or "none recorded"
+        prompt = ("ESCALATION\nA Forge Task's runner stopped. Diagnose it, then decide what happens next. You have no tools and cannot look "
+                  "at anything else: answer from the text below. Reply in exactly this shape, nothing before it:\n"
+                  "1. the most likely reason it keeps failing (one line)\n2. the next most likely (one line); an optional 3.\n"
+                  "That is 2-3 ranked numbered hypotheses, then a line starting `DECISION: <word>` where word is one of retry, re-tier "
+                  "(one tier stronger), split, re-spec, park, then `CAUSE: <one of: " + "; ".join(budget.CAUSES) + "> - <one line why>`, "
+                  "then `CHANGE: <what is different on the next attempt>` (required for retry: an unchanged retry is refused).\n\n"
+                  f"ISSUE: {common.redact(issue, 400)}\n\nATTEMPTS SO FAR:\n{attempts}\n\nTASK NOTE:\n{common.redact_block(self.note_text(t), NOTE_CAP)}\n\n"
                   f"LOG TAIL:\n{common.redact_block(tail, TAIL_CAP)}\n")
         epoch = self.s.get("command_epochs", {}).get(tid, 0)
         rc, text = self.responsive_call(self.opus.ask, prompt, common.vault_forge(self.cfg), child_env(extra_allow=self.lc.get("env_allow", ()), nvm_bin=self.nvm_bin, timeouts=False))
@@ -654,30 +684,60 @@ class Lanes:
             n = self.s["escalation_failures"].get(tid, 0) + 1
             self.s["escalation_failures"][tid] = n
             if n >= MAX_ESCALATION_CALL_FAILURES:
-                self.hard_block(t, "the Opus escalation call failed three times", issue)
+                self.hard_block(t, "the Opus escalation call failed three times", issue, "diagnosis_down")
                 self.s["escalation_failures"].pop(tid, None)
                 return
             self.s["pending_escalations"][tid] = {"at": self.clock.now() + ESCALATION_BACKOFF[min(n - 1, 1)], "issue": issue, "tail": common.redact_block(tail, TAIL_CAP)}
             return
         self.s["escalation_failures"].pop(tid, None)
-        self.apply_decision(t, parse_decision(text), issue, text)
+        self.apply_decision(t, parse_reply(text), issue, text)
 
-    def apply_decision(self, t, word, issue, text):
+    def apply_decision(self, t, rep, issue, text):
+        """`rep` is parse_reply(): None (no DECISION line, or not 2-3 hypotheses) goes to the PO. A retry needs a stated change (written for
+        the runner, which hands it to bin/build as --changed); a re-tier goes ONE step UP, counted against the budget. Every other outcome is a
+        PO stop with the escalation block (one generator, budget.stop_block)."""
         tid = t["id"]
+        word = rep["word"] if rep else None
         self.record(t, f"decision: {word or 'unparseable'}", issue, text)
-        if word == "retry":
-            self.write(tid, {"status": "todo", "blocked_reason": ""})
-        elif word == "re-tier":
-            self.write(tid, {"status": "todo", "blocked_reason": "", "tier": 3 if t["tier"] == 2 else 2})
-        else:
-            self.write(tid, {"status": "blocked", "needs_user": True, "blocked_reason": f"HARD: Opus decided {word or 'unparseable'}"})
         self.s["relaunch"] = [x for x in self.s["relaunch"] if x != tid]
+        go = None
+        if rep is None:
+            self.po_stop(t, "unparseable", "HARD: Opus decided unparseable", rep)
+        elif word == "retry":
+            go = budget.stated(rep["change"])
+            if not go:
+                self.po_stop(t, "no_change", "HARD: Opus decided retry but stated no change", rep)
+        elif word == "re-tier":
+            new, code = budget.tier_up(self.project, tid, t["tier"], cfg=self.cfg)
+            if code:
+                self.po_stop(t, code, f"HARD: re-tier refused ({code})", rep)
+            else:
+                go = budget.stated(f"moved from tier {t['tier']} to tier {new}" + (f": {rep['change']}" if rep["change"] else ""))
+                self.write(tid, {"tier": new})
+                self.s["granted"][tid] = new
+        else:
+            self.po_stop(t, "decision", f"HARD: Opus decided {word}", rep, word)
+        if not go:
+            return
+        common.write_atomic(os.path.join(self.rundir(tid), "changed"), go)
+        self.write(tid, {"status": "todo", "blocked_reason": ""})
         self.s.setdefault("restart", [])
-        if tid not in self.s["restart"] and word in ("retry", "re-tier"):
+        if tid not in self.s["restart"]:
             self.s["restart"].append(tid)
 
-    def hard_block(self, t, why, issue):
-        self.write(t["id"], {"status": "blocked", "needs_user": True, "blocked_reason": f"HARD: {why}"})
+    def po_stop(self, t, code, reason, rep=None, word=""):
+        """Every stop that needs the PO: status blocked, needs_user, stop_reason po-decision, the block under `## Escalation` in the note, and
+        printed. The cause class and its one line come from the escalation call when it gave them; otherwise the stop's own default."""
+        rep = rep or {}
+        block = budget.stop_block(self.project, t["id"], code, tier=t["tier"], cfg=self.cfg, cause=rep.get("cause") or None, why=rep.get("why", ""),
+                                  diagnosis=(rep.get("hypotheses") or [""])[0], word=word)
+        self.write(t["id"], {"status": "blocked", "needs_user": True, "stop_reason": "po-decision", "blocked_reason": reason},
+                   "## Escalation", block.splitlines())
+        print(block, flush=True)
+        return block
+
+    def hard_block(self, t, why, issue, code="repeat"):
+        self.po_stop(t, code, f"HARD: {why}")
         self.record(t, f"hard block: {why}", issue, "")
 
     def note_text(self, t):
@@ -782,7 +842,7 @@ class Lanes:
             if tid in self.s["relaunch"] or self.live_runner(tid) or tid in self.s["pending_escalations"]:
                 continue
             if t["lane_relaunches"] >= MAX_LANE_RELAUNCHES:
-                self.hard_block(t, f"the runner died {t['lane_relaunches']} times", "stranded in doing")
+                self.hard_block(t, f"the runner died {t['lane_relaunches']} times", "stranded in doing", "runner_died")
                 continue
             self.write(tid, {"lane_relaunches": t["lane_relaunches"] + 1})
             if tid not in self.s["recovered"]:
@@ -823,6 +883,8 @@ class Lanes:
 
     def tier_ok(self, t):
         caps = self.tier_caps()
+        if self.s["granted"].get(t["id"]) == t["tier"]:  # C2: the escalation moved this Task up (PO decision), so that tier runs here, one lane
+            caps.setdefault(t["tier"], 1)
         if t["tier"] not in caps:
             self.s["refusals"][t["id"]] = f"tier {t['tier']} is not allowed here (caps: {', '.join(map(str, sorted(caps)))})"
             return False

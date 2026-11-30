@@ -47,6 +47,7 @@ def main():
     ap.add_argument("--project")
     ap.add_argument("--task")
     ap.add_argument("--phase", choices=["build", "fix"])
+    ap.add_argument("--changed", help="what is different this time; required for --phase fix and for any attempt after the first (C2)")
     a = ap.parse_args()
     project, task, phase = ledger.context(a.project, a.task, a.phase or "build")
     phase = phase if phase in ("build", "fix") else "build"
@@ -58,7 +59,11 @@ def main():
         if why.startswith(budget.MARK):
             budget.halt(project, task, why)
         sys.exit(why)
-    brief = a.prompt if a.prompt is not None else open(a.prompt_file).read()
+    why = budget.change_problem(project, task, phase, attempt, att_type, a.changed)
+    if why:
+        sys.exit(why)
+    changed = budget.stated(a.changed)
+    brief =a.prompt if a.prompt is not None else open(a.prompt_file).read()
     doc = gates.task_doc(task)
     if not gates.adhoc(project, task):
         brief += ralph.protect_note(doc)
@@ -76,13 +81,15 @@ def main():
     passthru = [*(["--max-turns", str(a.max_turns)] if a.max_turns else []), *(["--scope", a.scope] if a.scope else []),
                 "--project", project, "--task", task, "--phase", phase, "--attempt", str(attempt)]
 
-    def run_build(tier, prompt, env, kind=None):
-        """One bin/build run. The whole chain is one attempt (PO decision); the Tier 2 takeover is its tier escalation (`kind`)."""
+    def run_build(tier, prompt, env, kind=None, change=None):
+        """One bin/build run. The whole chain is one attempt (PO decision); the Tier 2 takeover is its tier escalation (`kind`), and what it
+        changes (the learnings) is its stated change (C2)."""
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
             f.write(prompt)
         try:
             return subprocess.run([sys.executable, BUILD, "--tier", str(tier), "--worktree", wt, "--prompt-file", f.name,
-                                   *passthru, "--att-type", kind or att_type], env=env).returncode
+                                   *passthru, *(["--changed", change or changed] if change or changed else []), "--att-type", kind or att_type],
+                                  env=env).returncode
         finally:
             os.unlink(f.name)
 
@@ -154,7 +161,7 @@ def main():
     print(f"tier4 FAIL: {summary}; escalating to tier 2 with the learnings", file=sys.stderr)
     OBS["escalated"] = True
     sys.exit(run_build(2, ralph.escalation_brief(brief, out), {**{k: v for k, v in os.environ.items() if k != "FORGE_RALPH"}, **OBS["step"].env()},
-                       kind="tier_esc"))
+                       kind="tier_esc", change=f"tier 4 failed two judged loops; tier 2 takes over with {len(out.learnings)} learnings added to the brief"))
 
 
 def run():

@@ -59,11 +59,65 @@ class FixRoundCap(unittest.TestCase):
 
     def test_third_fix_round_runs(self):
         fix_rounds("T-two", 2)
-        self.assertNotIn("fix-round cap", build(repo("T-two"), "T-two", "--phase", "fix").stderr)
+        self.assertNotIn("fix-round cap", build(repo("T-two"), "T-two", "--phase", "fix", "--changed", "narrowed to the failing test").stderr)
 
     def test_new_build_after_the_cap_runs(self):
         fix_rounds("T-new", 5)
         self.assertNotIn("fix-round cap", build(repo("T-new"), "T-new", "--phase", "build").stderr)
+
+
+class ChangeBeforeRetry(unittest.TestCase):
+    """C2: a retry (a fix round, or any run after the first attempt) is allowed only when the run states what changed."""
+
+    def seeded(self, task, changed="", att=1, phase="build"):
+        ledger.log(phase, "builder:tier2", "cli:claude-on-zai", model="glm-5.3", project="bp", task=task, attempt=att, outcome="fail",
+                   att_type="build" if att == 1 and phase == "build" else "retry", changed=changed)
+
+    def test_a_fix_round_without_a_stated_change_is_refused_and_nothing_starts(self):
+        r = build(repo("T-nc1"), "T-nc1", "--phase", "fix")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("RETRY REFUSED", r.stderr)
+        self.assertIn("--changed", r.stderr)
+        self.assertNotIn("cmd:", r.stdout)
+
+    def test_a_second_build_attempt_without_a_stated_change_is_refused(self):
+        self.seeded("T-nc2")
+        r = build(repo("T-nc2"), "T-nc2")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("RETRY REFUSED", r.stderr)
+
+    def test_the_first_attempt_needs_no_stated_change(self):
+        r = build(repo("T-nc3"), "T-nc3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_stated_change_lets_the_retry_run(self):
+        self.seeded("T-nc4")
+        for text in ("new evidence: test_x fails on an empty list", "narrowed scope to bin/calc only", "added context: the API returns 404"):
+            r = build(repo("T-nc4"), "T-nc4", "--changed", text)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_empty_or_placeholder_change_is_no_change(self):
+        self.seeded("T-nc5")
+        for text in ("", "   ", "none", "N/A", "no change", "same", "-", "unchanged."):
+            r = build(repo("T-nc5"), "T-nc5", "--changed", text)
+            self.assertEqual(r.returncode, 1, (text, r.stderr))
+            self.assertIn("RETRY REFUSED", r.stderr)
+
+    def test_the_same_statement_as_the_last_attempt_is_no_change(self):
+        self.seeded("T-nc6", changed="added context: the API returns 404")
+        r = build(repo("T-nc6"), "T-nc6", "--changed", "Added context: the API returns 404 ")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("repeats", r.stderr)
+
+    def test_the_fix_round_cap_keeps_its_own_wording_and_comes_first(self):
+        fix_rounds("T-nc7", 3)
+        r = build(repo("T-nc7"), "T-nc7", "--phase", "fix")
+        self.assertIn("fix-round cap", r.stderr)
+        self.assertNotIn("RETRY REFUSED", r.stderr)
+
+    def test_adhoc_runs_are_exempt(self):
+        r = build(repo(), "adhoc-1", "--phase", "fix")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class TaskDocGate(unittest.TestCase):

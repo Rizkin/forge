@@ -283,10 +283,10 @@ class Build(unittest.TestCase):
     def test_two_builds_with_the_same_error_then_a_third_is_refused_and_the_note_is_blocked(self):
         task = "T-c2"
         path = note(task)
-        for _ in range(2):
-            proc, fake = self.run_build(task, [{"result": "ok"}], "--check", BAD_CHECK)
+        for n in range(2):  # a retry must say what changed (C2); the failure itself is the same twice
+            proc, fake = self.run_build(task, [{"result": "ok"}], "--check", BAD_CHECK, *(["--changed", f"added context: note {n}"] if n else []))
             self.assertEqual(proc.returncode, 1, proc.stderr)
-        proc, fake = self.run_build(task, [{"result": "ok"}], "--check", BAD_CHECK)
+        proc, fake = self.run_build(task, [{"result": "ok"}], "--check", BAD_CHECK, "--changed", "a different approach: rewrite from scratch")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("BUDGET STOP", proc.stderr)
         self.assertFalse(os.path.exists(os.path.join(fake, "calls.jsonl")), "no builder may start after the stop")
@@ -310,6 +310,35 @@ class Build(unittest.TestCase):
         stop = [l for l in proc.stderr.splitlines() if "BUDGET STOP" in l]
         self.assertTrue(stop and "infra" in stop[0], proc.stderr)
         self.assertFalse(os.path.exists(os.path.join(fake, "calls.jsonl")))
+
+
+    def test_the_stated_change_is_recorded_on_the_ledger_row(self):
+        task = "T-c4"
+        note(task)
+        proc, _ = self.run_build(task, [{"result": "ok"}], "--phase", "fix", "--changed", "narrowed the scope to bin/calc only", "--check", BAD_CHECK)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        fails = [r for r in self.rows(task) if r.get("outcome") == "fail"]
+        self.assertEqual(fails[-1]["changed"], "narrowed the scope to bin/calc only")
+
+    def test_a_fix_round_with_no_stated_change_never_starts_a_builder(self):
+        task = "T-c5"
+        note(task)
+        proc, fake = self.run_build(task, [{"result": "ok"}], "--phase", "fix", "--check", BAD_CHECK)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("RETRY REFUSED", proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(fake, "calls.jsonl")))
+
+    def test_bin_ralph_refuses_a_fix_round_with_no_stated_change(self):
+        task = "T-c6"
+        note(task)
+        wt = repo(task)
+        env = dict(os.environ)
+        for k in CLEAN:
+            env.pop(k, None)
+        proc = subprocess.run([sys.executable, os.path.join(BIN, "ralph"), "--worktree", wt, "--prompt", "x", "--check", "true", "--project", "bo",
+                               "--task", task, "--phase", "fix"], capture_output=True, text=True, env=env, cwd=wt, timeout=60)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("RETRY REFUSED", proc.stderr)
 
 
 class Telemetry(unittest.TestCase):
@@ -339,6 +368,50 @@ class Telemetry(unittest.TestCase):
                 {"ts": "2026-11-30T10:01:00Z", "kind": "call", "phase": "build", "role": "builder:tier2", "attempt": 1, "outcome": "fail"}]
         m = budget.measure(rows)
         self.assertEqual((m["attempts"], m["infra"]), (1, 1))
+
+
+class ChangeBeforeRetry(unittest.TestCase):
+    """C2 helpers: what counts as a stated change, the escalation block's shape, and the one-step-up tier rule."""
+
+    def setUp(self):
+        write_cfg()
+
+    def test_placeholders_and_short_text_state_nothing(self):
+        from forgelib import budget
+        for empty in (None, "", "none", "N/A", "same", "same as before", "unchanged", "tbd", "-", "retry", "try again"):
+            self.assertEqual(budget.stated(empty), "", empty)
+        self.assertEqual(budget.stated("the brief now names the failing import"), "the brief now names the failing import")
+
+    def test_a_stated_change_is_one_redacted_line_of_at_most_120_chars(self):
+        from forgelib import budget
+        s = budget.stated("the brief now names\nthe failing import " + "x" * 300)
+        self.assertNotIn("\n", s)
+        self.assertLessEqual(len(s), 120)
+
+    def test_the_escalation_block_is_ten_lines_with_five_options_and_a_recommendation(self):
+        from forgelib import budget
+        seed("T-e1", [(1, "fail", {"sig": "a" * 16, "err": "test_x · AssertionError: boom", "att_type": "build"})])
+        block = budget.stop_block("bo", "T-e1", "no_change", tier=2, cause="spec ambiguous", why="the brief never names the module",
+                                  diagnosis="the brief never names the module")
+        self.assertLessEqual(len(block.splitlines()), 10)
+        self.assertIn("Likely cause: spec ambiguous (the brief never names the module).", block)
+        self.assertIn("Options: 1 split; 2 re-scope; 3 simplify; 4 defer; 5 kill.", block)
+        self.assertIn("Recommend: re-scope", block)
+
+    def test_tier_up_goes_exactly_one_step_up_and_never_down(self):
+        from forgelib import budget
+        self.assertEqual(budget.tier_up("bo", "T-up1", 4), (3, None))
+        self.assertEqual(budget.tier_up("bo", "T-up1", 3), (2, None))
+        self.assertEqual(budget.tier_up("bo", "T-up1", 2), (1, None))
+        self.assertEqual(budget.tier_up("bo", "T-up1", 1), (None, "no_stronger_tier"))
+        self.assertEqual(budget.tier_up("bo", "T-up1", "x"), (None, "no_stronger_tier"))
+
+    def test_a_second_tier_escalation_is_refused_from_the_ledger_alone(self):
+        from forgelib import budget
+        seed("T-up2", [(1, "fail", {"att_type": "build"}), (2, "fail", {"att_type": "tier_esc", "changed": "moved the builder up one tier"})])
+        new, code = budget.tier_up("bo", "T-up2", 2)
+        self.assertIsNone(new)
+        self.assertEqual(code, "tier_escalations")
 
 
 if __name__ == "__main__":

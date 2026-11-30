@@ -398,6 +398,8 @@ def main():
     ap.add_argument("--project")
     ap.add_argument("--task")
     ap.add_argument("--phase", default=None, choices=["build", "fix"])
+    ap.add_argument("--changed", help="what is different this time (new diagnostic evidence, a narrowed scope, a different approach or added "
+                    "context); required for --phase fix and for any attempt after the first, or the run is refused")
     ap.add_argument("--attempt", type=int, help=argparse.SUPPRESS)  # carried across a fallthrough chain
     ap.add_argument("--att-type", choices=list(budget.TYPES), help=argparse.SUPPRESS)  # carried across a fallthrough chain and by bin/ralph
     ap.add_argument("--skills-done", action="store_true", help=argparse.SUPPRESS)  # the prompt already carries the Task's skills
@@ -415,8 +417,14 @@ def main():
         if why.startswith(budget.MARK) and not a.dry:
             budget.halt(tproject, ttask, why)
         sys.exit(why)
+    why = budget.change_problem(tproject, ttask, tphase, attempt, att_type, a.changed)
+    if why:
+        sys.exit(why)
+    changed = budget.stated(a.changed)
     tele = dict(project=tproject, task=ttask, attempt=attempt)
     passthru = ["--project", tproject, "--task", ttask, "--phase", tphase, "--attempt", str(attempt), "--att-type", att_type]
+    if changed:
+        passthru += ["--changed", changed]
     if a.check:
         passthru += ["--check", a.check]
     prompt = a.prompt if a.prompt is not None else open(a.prompt_file).read()
@@ -545,7 +553,7 @@ def main():
             kind = "infra" if outcome in ("fallthrough", "error") else att_type
             sig, err = budget.fingerprint(CHECK_OUT["text"]) if outcome == "fail" and CHECK_OUT["text"] else ("", "")
             ledger.log(tphase, role, troute, model=tmodel, usage=usage, prompt=prompt,
-                       output=ledger.text_of(troute, out_text), outcome=outcome, reason=reason, att_type=kind, sig=sig, err=err, **tele)
+                       output=ledger.text_of(troute, out_text), outcome=outcome, reason=reason, att_type=kind, sig=sig, err=err, changed=changed, **tele)
             if outcome in ("pass", "fail", "error") and not a.dry:
                 print(budget.line(tproject, ttask, tphase, attempt, btier), file=sys.stderr)
         except Exception as ex:

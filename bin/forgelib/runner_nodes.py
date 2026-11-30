@@ -108,7 +108,8 @@ class NodesMixin:
         if not st.retried_incomplete:
             st.retried_incomplete = True
             self.save()
-            outcome, nxt = self.run_builder(prompt_file, phase, max_turns=retry, tier=tier)
+            outcome, nxt = self.run_builder(prompt_file, phase, max_turns=retry, tier=tier,
+                                            changed=f"turn limit raised to {retry} after the first run ended incomplete")
             if st.build_outcome != "incomplete":
                 return outcome, nxt
         return self.hard_stop("Task too large for one builder run; needs a split", reset={"retried_incomplete": False})
@@ -300,7 +301,7 @@ class NodesMixin:
         st.verify_verdict, st.verify_notes = "FAIL", reasons
         if n.get("on_fail") == "hard_stop" or self.fix_used() >= st.max_fix:
             return self.hard_stop("verifier FAIL at the fix-round cap", reset={"fix_round": 0})
-        self.write_fix_prompt([f"- {x}" for x in reasons])
+        self.write_fix_prompt([f"- {x}" for x in reasons], "verifier reasons")
         return "FAIL", "Fix"
 
     # D8: PR
