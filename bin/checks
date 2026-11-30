@@ -114,8 +114,11 @@ def main():
         print("docs: up to date" if ok else "docs: README prerequisites section is stale; run bin/checks --render-docs")
         return 0 if ok else 1
 
-    repo = None if a.machine_only else (a.repo or os.getcwd())
-    ctx = checks.Ctx(cfg, "quick", repo=repo, project=None if a.machine_only else a.project)
+    # --machine-only still reads the target repo, so the dogfood guard (C12) can tell when the target is forge itself;
+    # it just never becomes a project.
+    ctx = checks.Ctx(cfg, "quick", repo=a.repo or os.getcwd(), project=None if a.machine_only else a.project)
+    if a.machine_only:
+        ctx.project, ctx.pcfg = None, {}
     if ctx.project and common.inside(ctx.repo or "", common.FORGE):
         ctx.project = ctx.project if a.project else None  # the forge repo itself is not a forge project
     if a.baseline:

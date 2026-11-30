@@ -294,7 +294,46 @@ def c_forge_repo_clean(ctx):
     return R("fail", "stray .git/opencode marker") if os.path.exists(os.path.join(common.FORGE, ".git", "opencode")) else R("pass", "")
 
 
+def _git_common(path):
+    rc, out, _ = common.sh(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=5)
+    return os.path.realpath(out.strip()) if rc == 0 and out.strip() else None
+
+
+def targets_forge(repo):
+    """True when the repo a run works on is forge itself: a checkout, clone or worktree sharing git history with the running
+    copy or the live copy (the worktree a forge upgrade builds in counts). Unreadable means not forge here; the caller's pin
+    check still runs, and a repo that cannot be judged is never a reason to pass."""
+    if not repo:
+        return False
+    mine = _git_common(repo)
+    return bool(mine) and mine in {_git_common(common.FORGE), _git_common(common.LIVE_FORGE)} - {None}
+
+
 def c_live_forge_pinned(ctx):
+    """C12 dogfood guard. Always: the live copy is clean at the forge-stable pin. When the target repo is forge itself it also
+    fails closed: the pin must exist, and the run must come from the pinned live copy, never from the copy a Task edits."""
+    dog = targets_forge(getattr(ctx, "repo", None))
+    r = _pin_state()
+    if dog and r["result"] == "fail":
+        r["level"] = "required"
+    if dog and r["result"] == "pass":
+        if os.path.realpath(common.FORGE) != os.path.realpath(common.LIVE_FORGE):
+            return R("fail", f"the target repo is forge itself and this run is from {common.FORGE}, not the pinned copy",
+                     f"run bin/ from the pinned copy: {common.LIVE_FORGE}/bin/checks", level="required")
+        if _toplevel(ctx.repo) == os.path.realpath(common.LIVE_FORGE):
+            return R("fail", "the target repo is forge itself and is the pinned copy a Task would edit",
+                     "build in a separate worktree of forge, not in the pinned copy", level="required")
+    if dog and r["result"] == "fail":
+        r["detail"] = "the target repo is forge itself; " + r["detail"]
+    return r
+
+
+def _toplevel(path):
+    rc, out, _ = common.sh(["git", "-C", path, "rev-parse", "--show-toplevel"], timeout=5)
+    return os.path.realpath(out.strip()) if rc == 0 and out.strip() else None
+
+
+def _pin_state():
     live = common.LIVE_FORGE
     if not os.path.exists(os.path.join(live, ".git")):
         return R("fail", f"{live} is not a git clone", "install the live forge as a clone, or point FORGE_LIVE at it")
