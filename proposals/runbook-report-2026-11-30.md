@@ -70,3 +70,28 @@ Live run: it ran this time. Judge verdicts C4 PASS, C5 PASS, C7 PASS, C8 PASS â€
 Hard blockers still open: the stale-pack major above (fix ready, awaiting your confirmation); the live verdicts are transcript-only, so vault-side evidence for C4-C8 waits for a rerun that persists; and ~/forge-upgrade-prompt.md stayed unreadable to every overnight session, so the C6 and C12 builds were never cross-checked against the spec.
 
 Pending your confirmation: the fifteen rows already marked pending in proposals/overnight-decisions.md (C10's record shape, flags and template_version; the dead-checker and C6 stop/build/verify calls; the C12 build, tag and fail-open calls) plus the two new round-2 triage rows (stale-pack HARD, stage-order SMALL).
+
+## Runbook 4 (1614483..HEAD)
+
+Commits:
+- 2980c6a decisions: you confirmed the pending rows
+- cdbd63e C6: each acceptance pack is bound to its examples and Tasks; a stale pack is refused (the HARD stale-pack major, fixed)
+- 0ea6e50 C6: the flow-check paragraph now follows the step that records the last Task done (stage-order major, fixed)
+- 7d86997 C12: the pin refusal now gives the exact command to move the forge-stable tag (your condition)
+- cc8c7fc log and backlog: both C6 majors fixed; no existing pack to re-record
+- d64129e log: C6 and C12 compared with the spec
+- dac6ece C12: when the target is forge itself, preflight refuses instead of warning
+- 392adc3 backlog: Astra's last finding (a separate clone of forge is missed) called SMALL, deferred
+Tests: 1241, 1242, 1246 and 1252 passed after the fixes (one old skip in test_ui); the live-config guard was clean every run. The fixes were run red first. This report and the log rows change no code.
+
+Spec check (spec.md was readable this time): C6 met on all 8 points. C12's proof ("target repo is forge: use the pinned copy or refuse") was NOT met before dac6ece and is met after. "Sets it up" is not built; the spec allows "or refuses", and creating the tag is your call.
+
+Focused Astra check (2980c6a..HEAD): one finding, labelled major but with no evidence given: targets_forge() misses a separate git clone of forge (worktrees are caught). I called it SMALL: a clone has its own files, so a Task cannot break the running copy. It is in the backlog, deferred, pending you. No fix was made and no second round ran.
+
+Live run (step7-judge, vault evidence): C4, C5, C7, C8 all FAIL. The tester could not write to the vault and stopped, so no Epic, prior-art note or Task exists and bin/priorart never ran; the only vault file is an old, different Epic. Runbook 3 passed them on the chat transcript alone; this vault check does not. C6, C9, C10, C11 and C12 were outside the live run.
+
+Hard blockers still open:
+1. Nothing in the code is open: the stale-pack and stage-order majors are fixed.
+2. The live run has no vault proof for C4-C8; it needs a rerun with write access to vault/Forge/csv-summary/ in the testbed.
+
+Pending you: the separate-clone call (SMALL, deferred); the forge-stable tag, to create on merged master at ship time; re-record any acceptance pack in the live vault once (none exist in the testbed); the small tag-hint and binding notes in the backlog; the live-run rerun above; no reviewer saw the fixes after the focused check.
