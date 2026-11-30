@@ -36,7 +36,8 @@ def row(ident, result, evidence, reason=""):
 
 
 def packed(rows, happy=("S-01", "S-02"), error=("S-03",), drift="none", by="verifier"):
-    block = acceptance.render(rows, list(happy), list(error), drift, by, DAY)
+    block = acceptance.render(rows, list(happy), list(error), drift, by, DAY,
+                              acceptance._example_digest(STORY), acceptance._tasks_digest(None))
     return acceptance._replace(STORY, block)
 
 
@@ -116,7 +117,8 @@ class Check(unittest.TestCase):
         self.assertTrue([x for x in r["refused"] if "never the builder" in x], r["refused"])
 
     def test_more_than_five_visible_lines_is_refused(self):
-        block = acceptance.render(GOOD, ["S-01", "S-02"], ["S-03"], "none", "verifier", DAY)
+        block = acceptance.render(GOOD, ["S-01", "S-02"], ["S-03"], "none", "verifier", DAY,
+                                  acceptance._example_digest(STORY), acceptance._tasks_digest(None))
         block = block.replace("> - Spec drift: none", "> - Extra one\n> - Extra two\n> - Spec drift: none")
         r = acceptance.check(acceptance._replace(STORY, block))
         self.assertTrue([x for x in r["refused"] if "visible part is 6" in x], r["refused"])
@@ -273,9 +275,9 @@ class GuardedRecord(unittest.TestCase):
     def record_with_edit_during(self, edit):
         real_check = acceptance.check
 
-        def hooked(new, today=None):
+        def hooked(new, today=None, tasks=None):
             edit()
-            return real_check(new, today)
+            return real_check(new, today, tasks=tasks)
 
         with mock.patch.object(acceptance, "check", hooked):
             return acceptance.record(self.cfg, "p", "csv", self.data())
@@ -296,6 +298,108 @@ class GuardedRecord(unittest.TestCase):
         with self.assertRaises(vault.GuardConflict):
             self.record_with_edit_during(edit)
         self.assertFalse(os.path.exists(self.story))
+
+
+class Binding(unittest.TestCase):
+    """Astra round-2 major (stale pack): a PASS pack is bound to the approved examples' full text and to each Task's
+    name, status and updated, so it cannot outlive the flow it verified. A missing or different binding is refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="acceptance-bound-")
+        self.proj = os.path.join(self.tmp, "vault", "Forge", "p")
+        os.makedirs(self.proj)
+        self.cfg_file = os.path.join(self.tmp, "config.toml")
+        with open(self.cfg_file, "w") as f:
+            f.write(f'[vault]\npath = "{os.path.join(self.tmp, "vault")}"\n')
+        self.write("Story-csv.md", STORY)
+        self.write("T-001-one.md", self.task("T-001", "2026-11-29"))
+
+    @staticmethod
+    def task(name, updated, status="done"):
+        return task(name, status).replace("project: p\n", "project: p\nupdated: %s\n" % updated)
+
+    def write(self, name, text):
+        with open(os.path.join(self.proj, name), "w") as f:
+            f.write(text)
+
+    def read(self, name):
+        with open(os.path.join(self.proj, name)) as f:
+            return f.read()
+
+    def cli(self, *args):
+        env = dict(os.environ, FORGE_CONFIG=self.cfg_file)
+        return subprocess.run([sys.executable, os.path.join(BIN, "acceptance"), *args], capture_output=True, text=True, env=env)
+
+    def record(self):
+        path = os.path.join(self.tmp, "pack.json")
+        with open(path, "w") as f:
+            json.dump({"examples": GOOD, "happy": ["S-01", "S-02"], "error": ["S-03"], "drift": "none", "by": "verifier"}, f)
+        r = self.cli("record", "--project", "p", "--story", "csv", "--input", path)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def check(self):
+        return self.cli("check", "--project", "p", "--story", "csv")
+
+    def test_a_pack_still_passes_when_nothing_changed(self):
+        self.record()
+        c = self.check()
+        self.assertEqual(c.returncode, 0, c.stdout)
+        self.assertIn("forge:bound", self.read("Story-csv.md"))
+
+    def test_the_binding_is_invisible_and_inside_the_sentinels(self):
+        self.record()
+        text = self.read("Story-csv.md")
+        start, end = text.index(acceptance.BEGIN), text.index(acceptance.END)
+        self.assertTrue(start < text.index("forge:bound") < end)
+        bound = [l for l in text.splitlines() if "forge:bound" in l]
+        self.assertTrue(all(l.startswith("<!--") for l in bound), bound)
+
+    def test_a_pack_goes_stale_when_the_story_gains_a_task(self):
+        self.record()
+        self.write("T-002-two.md", self.task("T-002", "2026-11-30"))
+        c = self.check()
+        self.assertEqual(c.returncode, 1, c.stdout)
+        self.assertIn("Tasks changed", c.stdout)
+
+    def test_a_pack_goes_stale_when_a_task_is_revised(self):
+        self.record()
+        self.write("T-001-one.md", self.task("T-001", "2026-12-01"))
+        c = self.check()
+        self.assertEqual(c.returncode, 1, c.stdout)
+        self.assertIn("Tasks changed", c.stdout)
+
+    def test_a_pack_goes_stale_when_a_task_status_changes(self):
+        self.record()
+        self.write("T-001-one.md", self.task("T-001", "2026-11-29", status="blocked"))
+        c = self.check()
+        self.assertEqual(c.returncode, 1, c.stdout)
+
+    def test_a_pack_goes_stale_when_the_example_wording_changes(self):
+        self.record()
+        self.write("Story-csv.md", self.read("Story-csv.md").replace("then I see both totals", "then I see both totals in one table"))
+        c = self.check()
+        self.assertEqual(c.returncode, 1, c.stdout)
+        self.assertIn("approved acceptance examples changed", c.stdout)
+
+    def test_a_pack_with_no_binding_is_refused(self):
+        self.record()
+        text = "\n".join(l for l in self.read("Story-csv.md").splitlines() if "forge:bound" not in l) + "\n"
+        self.write("Story-csv.md", text)
+        c = self.check()
+        self.assertEqual(c.returncode, 1, c.stdout)
+        self.assertIn("not bound", c.stdout)
+
+    def test_re_recording_after_a_change_binds_the_new_flow(self):
+        self.record()
+        self.write("T-002-two.md", self.task("T-002", "2026-11-30"))
+        self.assertEqual(self.check().returncode, 1)
+        self.record()
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_check_with_a_binding_but_no_task_list_is_refused(self):
+        self.record()
+        r = acceptance.check(self.read("Story-csv.md"))
+        self.assertTrue([x for x in r["refused"] if "Tasks changed" in x], r["refused"])
 
 
 if __name__ == "__main__":

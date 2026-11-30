@@ -4,8 +4,8 @@ break unseen. It writes the results as a folded pack in the Story note; `check` 
 failing example, or leans on unit tests/CI as evidence.
 
     approved_examples(story_text) -> (ordered ids, [refusals])
-    check(story_text, today=None) -> {"refused", "examples", "failed", "drift", "visible_lines", "verdict"}
-    tasks(cfg, project, story) -> [{"name", "status", "path"}, ..]
+    check(story_text, today=None, tasks=None) -> {"refused", "examples", "failed", "drift", "visible_lines", "verdict"}
+    tasks(cfg, project, story) -> [{"name", "status", "updated", "path"}, ..]
     gate(cfg, project, story, today=None) -> (story name, check + {"complete", "tasks"})
     record(cfg, project, story, data, today=None) -> (story name, check result + {"written", "path"})
 
@@ -13,6 +13,7 @@ The pack is a folded Obsidian callout between two HTML-comment sentinels (invisi
 at most VISIBLE_CAP lines and re-recording replaces it in place:
 
     <!-- forge:acceptance (written by bin/acceptance; edits here are overwritten) -->
+    <!-- forge:bound examples=<sha256 of the approved examples' text> tasks=<sha256 of each Task's name|status|updated> -->
     > [!check]- Acceptance pack: PASS — 3/3 pass
     > - Verifier: verifier 2026-11-30 · Evidence: real CLI, see the table
     > - Happy path: S-01 -> S-02 · Error path: S-03
@@ -42,6 +43,7 @@ VISIBLE_CAP = 5
 RESULTS = ("pass", "fail")
 PLACEHOLDER = re.compile(r"^<.*>$|^(tbd|todo|\?+|-+|none given|n/?a|pass/fail)$", re.I)
 EXAMPLE_ID = re.compile(r"^[A-Za-z][\w.-]{0,40}$")
+BOUND = re.compile(r"<!--\s*forge:bound examples=([0-9a-f]+) tasks=([0-9a-f]+)\s*-->")
 CALLOUT = re.compile(r"^\[!([^\]]+)\][-+]?\s*(.*)$")
 # Unit tests and CI are not acceptance evidence (spec C6): the pack must name the real surface.
 NOT_EVIDENCE = re.compile(
@@ -87,8 +89,8 @@ def _example_block(body):
     return []
 
 
-def approved_examples(story_text):
-    """The approved example ids, in order, from the Story's acceptance-examples table; refusals for a missing table or a bad id."""
+def _example_cells(story_text):
+    """The approved-examples table's data rows as cell lists, header and separator dropped."""
     body = vault.split_note(story_text or "")[1]
     rows = []
     for line in _example_block(body):
@@ -98,6 +100,24 @@ def approved_examples(story_text):
         if cells and cells[0].strip().lower() in ("id", "example", "examples"):
             continue
         rows.append(cells)
+    return rows
+
+
+def _example_digest(story_text):
+    """A stable hash of the approved examples' full text (id and every cell), in order: a pack cannot outlive a wording change."""
+    parts = ["\x1f".join(" ".join(c.split()) for c in cells) for cells in _example_cells(story_text)]
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def _tasks_digest(tasks):
+    """A stable hash of the Story's Task revisions (name, status, updated): a pack cannot outlive a changed Task set."""
+    parts = sorted(f"{t['name']}|{t.get('status', '')}|{t.get('updated', '')}" for t in (tasks or []))
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def approved_examples(story_text):
+    """The approved example ids, in order, from the Story's acceptance-examples table; refusals for a missing table or a bad id."""
+    rows = _example_cells(story_text)
     refused, ids = [], []
     if not rows:
         refused.append("Story has no approved acceptance examples (a table under 'Acceptance examples')")
@@ -175,14 +195,25 @@ def _filled(v):
     return isinstance(v, str) and bool(v.strip()) and not PLACEHOLDER.match(v.strip())
 
 
-def check(story_text, today=None):
+def check(story_text, today=None, tasks=None):
     """Validate one Story's acceptance pack against its approved examples. Structural problems are refusals; any failed example
-    makes the verdict FAIL (so the caller exits 1) but is not itself a refusal."""
+    makes the verdict FAIL (so the caller exits 1) but is not itself a refusal. The pack must carry a `forge:bound` line whose
+    digests match the approved examples' text and `tasks` (the Story's Task rows now); a missing or different binding is
+    refused, so a pack never outlives the flow it verified (fail closed)."""
     approved, refused = approved_examples(story_text)
     pack = _parse_pack(story_text)
     if pack is None:
         refused.append("no acceptance pack: the verifier records it with `bin/acceptance record`")
         return {"refused": refused, "examples": [], "failed": [], "drift": "", "visible_lines": 0, "verdict": ""}
+
+    bound = BOUND.search(_pack_block(story_text) or "")
+    if bound is None:
+        refused.append("the pack is not bound to the approved examples and Tasks; re-record it with `bin/acceptance record`")
+    else:
+        if bound.group(1) != _example_digest(story_text):
+            refused.append("the pack is stale: the approved acceptance examples changed since it was recorded; re-record it")
+        if bound.group(2) != _tasks_digest(tasks):
+            refused.append("the pack is stale: the Story's Tasks changed since it was recorded; re-record it")
 
     if pack["visible_lines"] > VISIBLE_CAP:
         refused.append(f"the acceptance pack's visible part is {pack['visible_lines']} lines; the cap is {VISIBLE_CAP}")
@@ -284,7 +315,8 @@ def tasks(cfg, project, story):
         if vault.link_target(fm.get("story")) != want:
             continue
         out.append({"name": os.path.splitext(os.path.basename(n["path"]))[0],
-                    "status": str(fm.get("status") or "").strip().lower(), "path": n["path"]})
+                    "status": str(fm.get("status") or "").strip().lower(),
+                    "updated": str(fm.get("updated") or ""), "path": n["path"]})
     return sorted(out, key=lambda t: t["name"])
 
 
@@ -325,7 +357,7 @@ def gate(cfg, project, story, today=None):
     if why:
         return name, {"refused": [why], "examples": [], "failed": [], "drift": "", "visible_lines": 0,
                       "verdict": "", "complete": False, "tasks": rows}
-    r = check(text, today)
+    r = check(text, today, tasks=rows)
     r["complete"], r["tasks"] = True, rows
     return name, r
 
@@ -371,15 +403,19 @@ def _validate_data(approved, data):
     return refused, rows
 
 
-def render(rows, happy, error, drift, by, day):
-    """The canonical folded pack, with at most VISIBLE_CAP visible (non-table) lines."""
+def render(rows, happy, error, drift, by, day, examples_digest="", tasks_digest=""):
+    """The canonical folded pack, with at most VISIBLE_CAP visible (non-table) lines. The digests, when given, are written as an
+    invisible `forge:bound` comment line (not a `>` line, so the visible cap is untouched)."""
     failed = [r for r in rows if r["result"] == "fail"]
     passed = len(rows) - len(failed)
     title = f"Acceptance pack: {'FAIL' if failed else 'PASS'} — {passed}/{len(rows)} pass" + \
             (f"; {', '.join(r['id'] for r in failed)} fails" if failed else "")
-    lines = [f"> [!check]- {title}",
-             f"> - Verifier: {by} {day.isoformat()} · Evidence: the real surface, see the table",
-             f"> - Happy path: {' -> '.join(happy)} · Error path: {', '.join(error)}"]
+    lines = []
+    if examples_digest:
+        lines.append(f"<!-- forge:bound examples={examples_digest} tasks={tasks_digest} -->")
+    lines += [f"> [!check]- {title}",
+              f"> - Verifier: {by} {day.isoformat()} · Evidence: the real surface, see the table",
+              f"> - Happy path: {' -> '.join(happy)} · Error path: {', '.join(error)}"]
     if failed:
         lines.append("> - Failing: " + "; ".join(f"{r['id']} — {_cell(r['reason'], 120)}" for r in failed))
     lines.append(f"> - Spec drift: {_cell(drift, 200)}")
@@ -434,9 +470,9 @@ def record(cfg, project, story, data, today=None):
     if refused:
         return name, {"refused": refused, "examples": [], "failed": [], "drift": drift, "visible_lines": 0,
                       "verdict": "", "written": False, "path": None}
-    block = render(rows, happy, error, drift, by, day)
+    block = render(rows, happy, error, drift, by, day, _example_digest(text), _tasks_digest(rows_status))
     new = _replace(text, block)
-    r = check(new, today)
+    r = check(new, today, tasks=rows_status)
     if r["refused"]:
         return name, dict(r, written=False, path=None)
     rel = path[len(common.vault_forge(cfg)):].lstrip("/\\").replace("\\", "/")
