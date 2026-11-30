@@ -5,6 +5,8 @@ usage: checks [--mode auto|full|quick] [--repo DIR] [--project NAME] [--machine-
        checks --baseline accept|fix-first [--repo DIR]   # one-time decision when main is red
        checks --render-docs | --check-docs               # Forge/_prerequisites.md + README section from the registry
        checks --refresh-pings name,name                  # internal: background re-ping
+Environment: FORGE_SECRETS points at another secrets file; FORGE_PREFLIGHT_TEST=1 keeps a scripted run off
+the live secrets.env entirely (no file is read unless FORGE_SECRETS names one).
 Results: Forge/<project>/_checks.md (or Forge/_checks.md). State: ~/.local/state/forge/checks/. Never prints secret values.
 """
 import argparse, json, os, subprocess, sys

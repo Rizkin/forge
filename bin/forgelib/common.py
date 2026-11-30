@@ -3,7 +3,7 @@ import datetime, json, os, re, subprocess, sys, tempfile, time, tomllib, traceba
 FORGE = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 CFG = os.path.expanduser(os.environ.get("FORGE_CONFIG", "~/.config/forge/config.toml"))
 CFG_DIR = os.path.dirname(CFG)
-SECRETS = os.path.expanduser("~/.config/forge/secrets.env")
+SECRETS = os.path.expanduser(os.environ.get("FORGE_SECRETS", "~/.config/forge/secrets.env"))
 
 SKIP_FILES = re.compile(r"(^|/)(\.env(\..*)?|secrets?\.(env|json|ya?ml|toml)|.*\.(pem|key)|id_rsa.*)$")
 EXAMPLE_FILES = re.compile(r"(^|/)\.env\.(example|sample|template|dist)$")
@@ -37,7 +37,15 @@ def load_cfg():
         return tomllib.load(f)
 
 
+def preflight_test():
+    """True when a scripted run sets FORGE_PREFLIGHT_TEST: forge never opens the live secrets.env."""
+    return os.environ.get("FORGE_PREFLIGHT_TEST", "") not in ("", "0")
+
+
 def load_secrets():
+    """Names/values from secrets.env — the FORGE_SECRETS override; nothing at all in preflight test mode without one."""
+    if preflight_test() and "FORGE_SECRETS" not in os.environ:
+        return {}
     out = {}
     if os.path.exists(SECRETS):
         with open(SECRETS) as f:
