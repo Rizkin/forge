@@ -402,5 +402,20 @@ class Binding(unittest.TestCase):
         self.assertTrue([x for x in r["refused"] if "Tasks changed" in x], r["refused"])
 
 
+class StageOrder(unittest.TestCase):
+    """Astra round-2 major (stage order): record and check refuse while any Task is not done, so the Story-level check must
+    come after the step that records the last Task done, and before the next ticket."""
+
+    def test_the_story_check_follows_the_step_that_records_the_last_task_done(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stages", "5-validate.md")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        record_step = text.index("7. **Record.**")
+        paragraph = text.index("**Story-level flow check (C6).**")
+        self.assertLess(record_step, paragraph)
+        self.assertLess(paragraph, text.index("8. **Next ticket.**"))
+        self.assertIn("after step 7", text[paragraph:text.index("8. **Next ticket.**")])
+
+
 if __name__ == "__main__":
     unittest.main()
