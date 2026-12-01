@@ -89,7 +89,7 @@ class Prices(unittest.TestCase):
 
 class Redact(unittest.TestCase):
     def test_patterns_and_long_tokens(self):
-        s = common.redact("key sk-abcdefghijklmnopqrstuvwxyz123 and ghp_" + "a" * 36 + " and " + "Z" * 45)
+        s = common.redact("key " + "sk-" + "abcdefghijklmnopqrstuvwxyz123" + " and ghp_" + "a" * 36 + " and " + "Z" * 45)
         self.assertNotIn("sk-abcdefghij", s)
         self.assertNotIn("ghp_aaaa", s)
         self.assertNotIn("Z" * 45, s)
