@@ -1,4 +1,5 @@
 import json, os, re, signal, socket, subprocess, sys, tempfile, textwrap, time, unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.realpath(os.path.join(HERE, "..", "bin"))
@@ -198,7 +199,7 @@ class Up(StackCase):
         other = subprocess.Popen(["sleep", "120"])
         self.addCleanup(other.kill)
         os.makedirs(os.path.join(self.state, "stack"))
-        put(os.path.join(self.state, "stack", "phoenix.pid"), json.dumps({"pid": other.pid, "match": os.path.join(self.fake, "phoenix")}), 0o600)
+        put(os.path.join(self.state, "stack", "phoenix.pid"), json.dumps({"pid": other.pid, "match": os.path.join(self.fake, "phoenix"), "start_ticks": stack._proc_start(other.pid)}), 0o600)
         self.assertRegex(self.stack("status").stdout, r"phoenix\s+stale pid file")
         self.assertEqual(self.stack("up").returncode, 0)
         self.assertIsNone(other.poll(), "up must not touch an unrelated process")
@@ -308,6 +309,71 @@ class Down(StackCase):
         self.assertEqual(self.stack("up").returncode, 0)
 
 
+class LegacyPidRecords(StackCase):
+    """Astra v2-fixes major 2: records written by master carry no start_ticks. After the upgrade they must still be stoppable and
+    adoptable, but only after the process identity is checked, so a reused pid is never signalled."""
+
+    def strip_ticks(self, name):
+        rec = self.pidrec(name)
+        rec.pop("start_ticks")
+        put(os.path.join(self.state, "stack", name + ".pid"), json.dumps(rec), 0o600)
+        return rec
+
+    def test_down_stops_services_started_by_master(self):
+        self.assertEqual(self.stack("up").returncode, 0)
+        pids = [self.strip_ticks("phoenix")["pid"], self.strip_ticks("otelcol")["pid"]]
+        r = self.stack("down")
+        self.assertIn("processes left: 0", r.stdout, r.stdout)
+        for p in pids:
+            self.assertEqual(stack.group_members(p), [])
+        self.assertFalse(stack.port_in_use(self.ports["phoenix"]))
+
+    def test_up_adopts_services_started_by_master_instead_of_hitting_busy_ports(self):
+        self.assertEqual(self.stack("up").returncode, 0)
+        pid = self.strip_ticks("phoenix")["pid"]
+        r = self.stack("up")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"phoenix\s+ok\s+already up")
+        self.assertNotIn("already in use", r.stdout)
+        self.assertEqual(self.pidrec("phoenix")["pid"], pid)
+        self.assertIsInstance(self.pidrec("phoenix").get("start_ticks"), int, "the record is migrated to the new format")
+
+    def legacy(self, **over):
+        p = subprocess.Popen(["sleep", "120"], start_new_session=True)
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        rec = {"pid": p.pid, "match": "sleep", "started": round(time.time(), 3), "port": 1}
+        rec.update(over)
+        os.makedirs(os.path.join(self.state, "stack"), exist_ok=True)
+        put(os.path.join(self.state, "stack", "phoenix.pid"), json.dumps(rec), 0o600)
+        return p
+
+    def test_a_legacy_record_with_a_matching_process_is_migrated(self):
+        p = self.legacy()
+        with mock.patch.dict(os.environ, {"FORGE_STATE_DIR": self.state}):
+            rec = stack._read_pid("phoenix")
+        self.assertEqual(rec["start_ticks"], stack._proc_start(p.pid))
+        self.assertEqual(self.pidrec("phoenix")["start_ticks"], rec["start_ticks"])
+
+    def test_a_legacy_record_whose_pid_now_runs_something_else_is_not_adopted_or_signalled(self):
+        p = self.legacy(match="/not/in/the/command/line")
+        self.assertRegex(self.stack("status").stdout, r"phoenix\s+down")
+        self.stack("down")
+        self.assertIsNone(p.poll(), "down must not signal a process whose identity does not match")
+
+    def test_a_legacy_record_older_than_the_process_is_a_reused_pid(self):
+        p = self.legacy(started=round(time.time() - 3600, 3))
+        self.stack("down")
+        self.assertIsNone(p.poll(), "a start time far from the record's started stamp means the pid was reused")
+
+    def test_a_legacy_record_without_a_started_stamp_is_not_adopted(self):
+        p = self.legacy()
+        rec = self.pidrec("phoenix")
+        rec.pop("started")
+        put(os.path.join(self.state, "stack", "phoenix.pid"), json.dumps(rec), 0o600)
+        self.stack("down")
+        self.assertIsNone(p.poll())
+
+
 class Alive(unittest.TestCase):
     """Regression: `up` once judged a just-started Phoenix dead because the kernel briefly showed the parent's command line after exec,
     removed its pid file and leaked the process."""
@@ -317,12 +383,12 @@ class Alive(unittest.TestCase):
         self.addCleanup(self.p.kill)
 
     def test_a_process_started_moments_ago_is_ours_even_if_its_command_line_does_not_match_yet(self):
-        rec = {"pid": self.p.pid, "match": "/not/in/the/command/line", "started": time.time()}
+        rec = {"pid": self.p.pid, "match": "/not/in/the/command/line", "started": time.time(), "start_ticks": stack._proc_start(self.p.pid)}
         stack._children.pop(self.p.pid, None)
         self.assertTrue(stack.alive(rec))
 
     def test_an_old_pid_file_whose_command_line_does_not_match_is_stale(self):
-        rec = {"pid": self.p.pid, "match": "/not/in/the/command/line", "started": time.time() - 60}
+        rec = {"pid": self.p.pid, "match": "/not/in/the/command/line", "started": time.time() - 60, "start_ticks": stack._proc_start(self.p.pid)}
         stack._children.pop(self.p.pid, None)
         self.assertFalse(stack.alive(rec))
 

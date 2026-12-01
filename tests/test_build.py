@@ -9,6 +9,13 @@ for k in ("FORGE_PROJECT", "FORGE_TASK", "FORGE_PHASE", "FORGE_RALPH"):
 sys.path.insert(0, BIN)
 from forgelib import common, ledger  # noqa: E402
 
+# bin/build's gates read the config and fail closed (forgelib/gates.py): like a real forge run, every build here has a vault.
+VAULT = os.path.join(TMP, "vault")
+os.makedirs(os.path.join(VAULT, "Forge"), exist_ok=True)
+VAULT_CFG = os.path.join(TMP, "vault-config.toml")
+with open(VAULT_CFG, "w") as f:
+    f.write(f'[vault]\npath = "{VAULT}"\nforge_dir = "Forge"\n')
+
 
 def git(cwd, *args):
     subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True)
@@ -34,7 +41,7 @@ def repo(doc_for=None):
 def build(wt, task, *extra, tier=2, env=None):
     return subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", str(tier), "--worktree", wt, "--prompt", "x",
                            "--dry", "--project", "bp", "--task", task, *extra],
-                          capture_output=True, text=True, env=env or dict(os.environ), timeout=90)
+                          capture_output=True, text=True, env=env or dict(os.environ, FORGE_CONFIG=VAULT_CFG), timeout=90)
 
 
 def fix_rounds(task, n):
@@ -52,11 +59,65 @@ class FixRoundCap(unittest.TestCase):
 
     def test_third_fix_round_runs(self):
         fix_rounds("T-two", 2)
-        self.assertNotIn("fix-round cap", build(repo("T-two"), "T-two", "--phase", "fix").stderr)
+        self.assertNotIn("fix-round cap", build(repo("T-two"), "T-two", "--phase", "fix", "--changed", "narrowed to the failing test").stderr)
 
     def test_new_build_after_the_cap_runs(self):
         fix_rounds("T-new", 5)
         self.assertNotIn("fix-round cap", build(repo("T-new"), "T-new", "--phase", "build").stderr)
+
+
+class ChangeBeforeRetry(unittest.TestCase):
+    """C2: a retry (a fix round, or any run after the first attempt) is allowed only when the run states what changed."""
+
+    def seeded(self, task, changed="", att=1, phase="build"):
+        ledger.log(phase, "builder:tier2", "cli:claude-on-zai", model="glm-5.3", project="bp", task=task, attempt=att, outcome="fail",
+                   att_type="build" if att == 1 and phase == "build" else "retry", changed=changed)
+
+    def test_a_fix_round_without_a_stated_change_is_refused_and_nothing_starts(self):
+        r = build(repo("T-nc1"), "T-nc1", "--phase", "fix")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("RETRY REFUSED", r.stderr)
+        self.assertIn("--changed", r.stderr)
+        self.assertNotIn("cmd:", r.stdout)
+
+    def test_a_second_build_attempt_without_a_stated_change_is_refused(self):
+        self.seeded("T-nc2")
+        r = build(repo("T-nc2"), "T-nc2")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("RETRY REFUSED", r.stderr)
+
+    def test_the_first_attempt_needs_no_stated_change(self):
+        r = build(repo("T-nc3"), "T-nc3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_stated_change_lets_the_retry_run(self):
+        self.seeded("T-nc4")
+        for text in ("new evidence: test_x fails on an empty list", "narrowed scope to bin/calc only", "added context: the API returns 404"):
+            r = build(repo("T-nc4"), "T-nc4", "--changed", text)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_empty_or_placeholder_change_is_no_change(self):
+        self.seeded("T-nc5")
+        for text in ("", "   ", "none", "N/A", "no change", "same", "-", "unchanged."):
+            r = build(repo("T-nc5"), "T-nc5", "--changed", text)
+            self.assertEqual(r.returncode, 1, (text, r.stderr))
+            self.assertIn("RETRY REFUSED", r.stderr)
+
+    def test_the_same_statement_as_the_last_attempt_is_no_change(self):
+        self.seeded("T-nc6", changed="added context: the API returns 404")
+        r = build(repo("T-nc6"), "T-nc6", "--changed", "Added context: the API returns 404 ")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("repeats", r.stderr)
+
+    def test_the_fix_round_cap_keeps_its_own_wording_and_comes_first(self):
+        fix_rounds("T-nc7", 3)
+        r = build(repo("T-nc7"), "T-nc7", "--phase", "fix")
+        self.assertIn("fix-round cap", r.stderr)
+        self.assertNotIn("RETRY REFUSED", r.stderr)
+
+    def test_adhoc_runs_are_exempt(self):
+        r = build(repo(), "adhoc-1", "--phase", "fix")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class TaskDocGate(unittest.TestCase):
@@ -120,7 +181,7 @@ class Tier4(unittest.TestCase):
 
     @unittest.skipUnless(common.load_secrets().get("ZAI_API_TOKEN"), "needs ZAI_API_TOKEN for the dry route")
     def test_tier4_route_is_air_with_its_window_caps(self):
-        r = build(repo("T-4r"), "T-4r", tier=4, env=dict(os.environ, FORGE_RALPH="1"))
+        r = build(repo("T-4r"), "T-4r", tier=4, env=dict(os.environ, FORGE_RALPH="1", FORGE_CONFIG=VAULT_CFG))
         self.assertEqual(r.returncode, 0, r.stderr)
         for s in ("ANTHROPIC_MODEL=glm-4.5-air", "CLAUDE_CODE_MAX_OUTPUT_TOKENS=32768", "CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072"):
             self.assertIn(s, r.stdout)
@@ -172,11 +233,16 @@ class WorkClass(unittest.TestCase):
         self.note("T-pr2", "work_class: production\n")
         self.assertNotIn("fix-round cap", self.fix("T-pr2", 1).stderr)
 
-    def test_an_unreadable_vault_behaves_as_production(self):
+    def test_an_unreadable_vault_still_caps_at_production_and_refuses_at_g1(self):
+        """work_class fails open to production when the vault cannot be read, but the G1 gate (C7) fails closed."""
         with open(self.config, "w") as f:
             f.write("[roles]\n")
-        self.assertNotIn("fix-round cap", self.fix("T-nv", 1).stderr)
-        self.assertIn("fix-round cap", self.fix("T-nv2", 3).stderr)
+        r = self.fix("T-nv", 1)
+        self.assertNotIn("fix-round cap", r.stderr)
+        self.assertIn("G1 prior art", r.stderr)  # the build no longer runs ungated
+        r = self.fix("T-nv2", 3)
+        self.assertIn("fix-round cap", r.stderr)  # the cap fires first: production, the fail-open default
+        self.assertIn("production", r.stderr)
 
     def test_max_fix_rounds(self):
         from forgelib import gates
@@ -199,6 +265,8 @@ print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", 
 res = {"cut": {"subtype": "error_max_turns", "is_error": True, "result": None, "session_id": "sess-1", "num_turns": 3},
        "ok": {"subtype": "success", "is_error": False, "result": "done", "session_id": "sess-1", "num_turns": 2},
        "fail": {"subtype": "error_during_execution", "is_error": True, "result": "boom", "session_id": "sess-1", "num_turns": 1}}[step["result"]]
+if step.get("text"):
+    res["result"] = step["text"]
 print(json.dumps({"type": "result", "usage": {"input_tokens": 10, "output_tokens": 5}, **res}))
 sys.exit(step.get("rc", 0))
 '''
@@ -214,7 +282,7 @@ class TurnLimit(unittest.TestCase):
             os.chmod(p, 0o755)
         with open(os.path.join(fake, "plan.json"), "w") as f:
             json.dump(plan, f)
-        env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, **(env_extra or {}))
+        env = dict(os.environ, FORGE_CONFIG=VAULT_CFG, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, **(env_extra or {}))
         wt = repo(task)
         r = subprocess.run([sys.executable, os.path.join(BIN, "build"), "--tier", str(tier), "--worktree", wt, "--prompt", "do it",
                             "--project", "bp", "--task", task, *(["--dry"] if dry else []), *extra],
@@ -289,6 +357,30 @@ class TurnLimit(unittest.TestCase):
         self.assertIn("--max-turns 80", r.stdout)
         r, _, _ = self.run_build("T-r10", [{"result": "ok"}], "--max-turns", "3", tier=2, dry=True)
         self.assertIn("--max-turns 3 ", r.stdout)
+
+    def test_every_builder_prompt_carries_the_decision_rights(self):
+        from forgelib import rights
+        _, calls, _ = self.run_build("T-cr0", [{"result": "ok"}])
+        self.assertIn(rights.RULE, calls[0][calls[0].index("-p") + 1])
+
+    def test_a_change_request_stops_the_build_even_with_green_tests(self):
+        ask = "I built the summary.\n\nCHANGE REQUEST: the report needs a median column, which changes acceptance example E2"
+        r, calls, rows = self.run_build("T-cr1", [{"result": "ok", "text": ask, "touch": "done.txt"}], "--check", "test -f done.txt")
+        self.assertEqual(r.returncode, 78, r.stderr + r.stdout)
+        self.assertIn("HARD: change request from the builder: the report needs a median column", r.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([x["outcome"] for x in rows], ["fail"])
+        self.assertTrue(rows[0]["reason"].startswith("change request: the report needs a median column"))
+
+    def test_a_change_request_is_not_resumed_at_the_turn_limit(self):
+        r, calls, _ = self.run_build("T-cr2", [{"result": "cut", "rc": 1, "text": "**CHANGE REQUEST:** split this Task"}, {"result": "ok"}])
+        self.assertEqual(r.returncode, 78, r.stderr + r.stdout)
+        self.assertEqual(len(calls), 1)
+
+    def test_mentioning_change_requests_mid_line_is_not_one(self):
+        r, _, rows = self.run_build("T-cr3", [{"result": "ok", "text": "No CHANGE REQUEST: needed, all inside the boundary."}])
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual([x["outcome"] for x in rows], ["pass"])
 
     def test_builder_cannot_launch_another_agent_cli(self):
         """A builder that starts opencode, codex, kimi... runs outside the lane caps, the usage ledger and review."""

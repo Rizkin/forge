@@ -5,7 +5,8 @@ from . import common, ledger, prices, transcript
 BEGIN = "<!-- forge:telemetry (written by bin/telemetry; edits here are overwritten) -->"
 END = "<!-- /forge:telemetry -->"
 FIELDS = ("tokens_total", "cost_usd", "attempts", "fix_rounds", "fallthroughs", "spend_warning",
-          "turn_limit_stops", "resumes", "review_rounds", "idle_min")
+          "turn_limit_stops", "resumes", "review_rounds", "idle_min", "budget_used", "last_error_signature", "elapsed_min", "last_event")
+QUOTED = ("budget_used", "last_error_signature", "last_event")  # written as quoted strings (commas, $, a hex signature that could read as a number)
 IDLE_GAP_MIN = 20
 
 
@@ -47,7 +48,21 @@ def collect(cfg, project, task, with_transcript=True):
     return calls, events, meta
 
 
-def summary(cfg, calls, events):
+def budget_fields(cfg, calls, events, meta=None):
+    """budget_used, last_error_signature, elapsed_min (active minutes) and last_event, from the ledger rows only (budget.py). Fail-open."""
+    try:
+        from . import budget
+        rows = [c for c in calls if c.get("ts")]
+        m = budget.measure(rows, events, meta or {})
+        lim = budget.defaults(cfg)
+        ev = budget.plain_event(budget.latest([*rows, *events]))
+        return {"budget_used": budget.used_text(m, lim), "last_error_signature": m["last_sig"], "elapsed_min": m["minutes"], "last_event": ev}
+    except Exception as ex:
+        common.log_error("render.budget_fields", ex)
+        return {"budget_used": "", "last_error_signature": "", "elapsed_min": 0, "last_event": ""}
+
+
+def summary(cfg, calls, events, meta=None):
     builder = [c for c in calls if str(c.get("role", "")).startswith("builder")]
     attempts = len({(c.get("phase"), c.get("attempt")) for c in builder})
     fix_rounds = len({c.get("attempt") for c in builder if c.get("phase") == "fix" and c.get("outcome") != "fallthrough"})
@@ -62,7 +77,7 @@ def summary(cfg, calls, events):
     return {"tokens_total": tokens, "cost_usd": round(cost, 2) if cost >= 0.01 else round(cost, 4),
             "attempts": attempts, "fix_rounds": fix_rounds, "fallthroughs": fallthroughs, "spend_warning": warn,
             "turn_limit_stops": len(stops), "resumes": len(resumes), "review_rounds": len(review_rounds),
-            "idle_min": idle_minutes(calls, events)}
+            "idle_min": idle_minutes(calls, events), **budget_fields(cfg, calls, events, meta)}
 
 
 def idle_minutes(calls, events):
@@ -136,7 +151,10 @@ def set_frontmatter(text, values):
         val = "true" if v is True else "false" if v is False else str(v)
         for i, l in enumerate(fm):
             if re.match(rf"^{re.escape(k)}\s*:", l):
-                fm[i] = f"{k}: {val}"
+                end = i + 1
+                while end < len(fm) and (fm[end].startswith((" ", "\t")) or not fm[end].strip()):
+                    end += 1
+                fm[i:end] = [f"{k}: {val}"]
                 break
         else:
             fm.append(f"{k}: {val}")
@@ -146,7 +164,7 @@ def set_frontmatter(text, values):
 def note_update(cfg, project, task, with_transcript=True):
     """The Task note as telemetry would write it: {"summary", "note" (path or None), "old", "new"}. Writes nothing."""
     calls, events, meta = collect(cfg, project, task, with_transcript)
-    s = summary(cfg, calls, events)
+    s = summary(cfg, calls, events, meta)
     lessons = open(lessons_path(project, task)).read() if os.path.exists(lessons_path(project, task)) else ""
     block = callouts(cfg, calls, events, s, lessons)
     note = note_path(cfg, project, task)
@@ -155,7 +173,7 @@ def note_update(cfg, project, task, with_transcript=True):
     with open(note, "rb") as f:
         raw = f.read()
     old = raw.decode("utf-8", "replace").replace("\r\n", "\n")
-    text = set_frontmatter(old, s)
+    text = set_frontmatter(old, {k: (json.dumps(v) if k in QUOTED else v) for k, v in s.items()})
     full = f"{BEGIN}\n{block}\n{END}"
     if BEGIN in text and END in text:
         text = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END), lambda _: full, text, count=1, flags=re.S)

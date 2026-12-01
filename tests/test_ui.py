@@ -99,7 +99,7 @@ class Fixture:
         self.config_file = os.path.join(self.root, "config.toml")
         put(self.config_file, f'[vault]\npath = "{self.vault}"\nforge_dir = "Forge"\n[phoenix]\nport = 6006\n')
         d = os.path.join(self.vault, "Forge", "proj")
-        put(os.path.join(d, "Epic-E1.md"), "---\ntype: epic\nstatus: todo\nproject: proj\n---\n# Epic E1: Everything\n\nSECRET BODY MARKER\n")
+        put(os.path.join(d, "Epic-E1.md"), "---\ntype: epic\nstatus: todo\nproject: proj\nshape: skipped\n---\n# Epic E1: Everything\n\nSECRET BODY MARKER\n")
         put(os.path.join(d, "Story-S1.md"), "---\ntype: story\nstatus: todo\nproject: proj\nepic: \"[[Epic-E1]]\"\n---\n# Story: One\n\nSECRET BODY MARKER\n")
         put(os.path.join(d, "Story-S2.md"), "---\ntype: story\nstatus: todo\nproject: proj\nepic: \"[[Epic-E1]]\"\n---\n# Story: Two\n")
         t = lambda *a, **k: put(os.path.join(d, "tasks", f"{a[0]}-x.md"), task_note(*a, **k))  # noqa: E731

@@ -16,7 +16,7 @@ Stages: a node id, or Ready / Stopped (end), Paused / AwaitingGate (held; `held_
 import contextlib, fcntl, json, os, re, shlex, signal, subprocess, time
 from dataclasses import asdict, dataclass, field
 
-from . import common, events, findings, ledger, obs, orchestration, reap, tasknote
+from . import budget, common, events, findings, ledger, obs, orchestration, reap, rights, tasknote
 from .runner_nodes import NodesMixin
 
 BIN = os.path.join(common.FORGE, "bin")
@@ -25,7 +25,7 @@ HELD = ("Paused", "AwaitingGate")
 LEGACY = [{"id": n, "kind": n} for n in ("Preflight", "Build", "Check", "Review", "Fix", "Verify")]
 NODE_OUTCOME = {"skipped_green": "skipped", "clean": "pass", "PASS": "pass", "PASS+NOTES": "pass", "FAIL": "fail", "fix_required": "fail",
                 "fix_required_at_cap": "fail", "green": "pass", "red": "pass"}
-BUILD_EXIT = {0: "pass", 1: "fail", 75: "infra", 76: "incomplete", 124: "timeout"}
+BUILD_EXIT = {0: "pass", 1: "fail", 75: "infra", 76: "incomplete", rights.EXIT: "change_request", 124: "timeout"}
 # A check that cannot run is infrastructure, not a red test. Only the test tool itself missing counts: a missing module the
 # Task is about to write (ModuleNotFoundError: No module named 'calc') is a legitimate red.
 CHECK_BROKEN = re.compile(r"command not found|No module named '?pytest", re.I)
@@ -81,6 +81,7 @@ class State:
     prior_findings: str | None = None  # findings.json of the last review, for the delta re-review
     head_before_fix: str | None = None
     pending_fix: str | None = None  # prompt file for the Fix node
+    pending_changed: str | None = None  # what this fix round changes (C2): bin/build refuses a fix with no stated change
     leftovers: int = 0  # review findings that did not need a fix (Follow-ups in the Task note)
     verify_verdict: str | None = None
     verify_notes: list = field(default_factory=list)
@@ -100,6 +101,7 @@ class State:
     repo: str = ""  # owner/name, from the PR url
     pr_number: int = 0
     pr_url: str = ""
+    g3_sha: str | None = None
     verified_sha: str | None = None  # the head the verifier passed; Merge refuses any other
     ci_tries: int = 0
     baseline_failed: bool = False  # the check's failures are all ones the base commit has too (D6)
@@ -109,6 +111,13 @@ class State:
 
 def run_dir(project, task):
     return common.state_dir("runner", ledger.safe(project), ledger.safe(task))
+
+
+def lock_path(rundir):
+    # The lock inode must survive deletion/recreation of this Task's run folder.
+    parent = os.path.join(os.path.dirname(rundir), ".locks")
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    return os.path.join(parent, os.path.basename(rundir) + ".lock")
 
 
 def load_state(rundir):
@@ -124,7 +133,7 @@ def decide(rundir, decision):
     """Record the user's answer to the gate a Task is waiting at; the next `run` acts on it. False if it is not waiting at one."""
     if decision not in ("approve", "reject"):
         raise ValueError("decision must be approve or reject")
-    fd = acquire(os.path.join(rundir, "lock"))
+    fd = acquire(lock_path(rundir))
     try:
         try:
             st = load_state(rundir)
@@ -327,10 +336,10 @@ class Runner(NodesMixin):
                 st.stage = "Stopped"
         self.save()
 
-    def run(self):
+    def run(self, lock_fd=None):
         """Run until the Task ends ("Ready" or "Stopped") or is held ("Paused", "AwaitingGate"); return the stage.
         Raises Busy if another runner holds the Task."""
-        fd = acquire(os.path.join(self.dir, "lock"))
+        fd = acquire(lock_path(self.dir)) if lock_fd is None else lock_fd
         try:
             self._release()
             while self.st.stage not in TERMINAL and self.st.stage not in HELD:
@@ -340,7 +349,8 @@ class Runner(NodesMixin):
                     break
                 self._step()
         finally:
-            os.close(fd)
+            if lock_fd is None:
+                os.close(fd)
             reap.reap_run(self.run_id, "run_end", self.st.project, self.st.task)
             obs.ship_detached()
         return self.st.stage
@@ -459,8 +469,10 @@ class Runner(NodesMixin):
         with open(self.st.brief) as f:
             return f.read()
 
-    def write_fix_prompt(self, lines):
+    def write_fix_prompt(self, lines, source="problems"):
         st = self.st
+        first = next((x.strip("- ").strip() for x in lines if x.strip("- ").strip() and not x.startswith("The tests fail")), "")
+        st.pending_changed = f"fix round {st.fix_round + 1}: prompt now carries the {source}" + (f" ({first[:50]})" if first else "")
         path = os.path.join(self.dir, f"fix-{st.fix_round + 1}.md")
         with open(path, "w") as f:
             f.write(f"Task {st.task}, fix round {st.fix_round + 1}.\n\nFix only the problems listed below. Change as little as possible. "
@@ -468,7 +480,18 @@ class Runner(NodesMixin):
                     f"\n\nThe original brief, for context only:\n\n{self.brief_text()}\n")
         st.pending_fix = path
 
-    def run_builder(self, prompt_file, phase, max_turns=None, tier=None):
+    def take_changed(self):
+        """A statement the escalation call left in <rundir>/changed (a retry decision); read once, then removed."""
+        path = os.path.join(self.dir, "changed")
+        try:
+            with open(path) as f:
+                text = f.read().strip()
+            os.unlink(path)
+            return text or None
+        except OSError:
+            return None
+
+    def run_builder(self, prompt_file, phase, max_turns=None, tier=None, changed=None):
         st = self.st
         with contextlib.suppress(OSError, ValueError):  # the scheduler's `tier` command drops the new tier here; it applies from this builder run
             with open(os.path.join(self.dir, "tier")) as f:
@@ -476,7 +499,8 @@ class Runner(NodesMixin):
         mt, tool = self.agent_cfg() if st.orch else (None, None)
         argv = [*self.tools.build, "--tier", str(tier or st.tier), "--worktree", st.worktree, "--prompt-file", prompt_file,
                 "--check", st.check, "--project", st.project, "--task", st.task, "--phase", phase]
-        for flag, val in (("--tool", st.tool or tool), ("--model", st.model), ("--scope", st.scope),
+        changed = changed or self.take_changed() or (st.pending_changed if phase == "fix" else None)  # a scheduler statement is newer than the round's
+        for flag, val in (("--changed", changed), ("--tool", st.tool or tool), ("--model", st.model), ("--scope", st.scope),
                           ("--max-turns", max_turns or st.max_turns or mt)):
             if val:
                 argv += [flag, str(val)]
@@ -487,12 +511,24 @@ class Runner(NodesMixin):
         if m:
             st.builder_family = m.group(1)
         st.build_outcome = BUILD_EXIT.get(r.code, f"exit{r.code}")
+        for l in err.splitlines():  # C3: the standup line bin/build prints at 50% and 100% of a budget goes to the lane log (this run's stdout)
+            if l.startswith(budget.STANDUP):
+                print(common.redact(l, 400), flush=True)
+        if budget.MARK in err:  # bin/build refused on the failure budget and wrote the stop into the Task note (budget.halt)
+            first = (budget.from_stderr(err).splitlines() or [budget.MARK])[0]
+            return self.hard_stop(first) if st.orch else self.stop(first)
+        if budget.CHANGE_MARK in err:  # bin/build refused a retry that states no (or a repeated) change
+            first = next((l for l in err.splitlines() if budget.CHANGE_MARK in l), budget.CHANGE_MARK)
+            return self.hard_stop(first) if st.orch else self.stop(first)
         if "fix-round cap" in err:
             if st.orch:  # the cap is spent: no more Fix, the verifier judges the head, and the user decides
                 return self.hard_stop("the fix-round cap is spent (bin/build refused another fix round)", on_approve=self.to("Verify") or self.cur["id"])
             return self.stop("bin/build refused: fix-round cap")
         if r.code == 75:
             return self.stop("builder infrastructure failure (quota, auth or hung); see logs, then `bin/runner resume`")
+        if r.code == rights.EXIT:
+            req = rights.from_stderr(err) or "see the builder's log"
+            return self.hard_stop(f"change request from the builder (past the G2 commitment boundary): {req}")
         return st.build_outcome, "Check"
 
     # nodes: each returns (outcome, next). `next` is a node id, a node kind, "NEXT" (the following node), or Ready / Stopped / a held stage.
@@ -532,9 +568,9 @@ class Runner(NodesMixin):
             st.check_ok = True
             return "baseline", "NEXT"
         if self.fix_used() >= st.max_fix:
-            return self.stop(f"tests still failing after {st.max_fix} fix rounds")
+            return self.hard_stop(f"tests still failing after {st.max_fix} fix rounds", on_approve=self.to("Verify") or self.cur["id"])
         tail = "\n".join(common.redact(line) for line in r.out.splitlines()[-80:])
-        self.write_fix_prompt(["The tests fail. Output tail:", tail])
+        self.write_fix_prompt(["The tests fail. Output tail:", tail], "failing check output")
         return "fail", "Fix"
 
     def node_Review(self):
@@ -576,13 +612,13 @@ class Runner(NodesMixin):
         if self.fix_used() >= st.max_fix:  # at the cap rebuild nothing: the verifier judges the current head
             return "fix_required_at_cap", "NEXT"
         self.write_fix_prompt([f"- [{x['severity']}] {x['file']}:{x['line']} {x['claim']} (evidence: {x['evidence'] or 'none'})"
-                               for x in blocking])
+                               for x in blocking], "review findings")
         return "fix_required", "Fix"
 
     def node_Fix(self):
         st = self.st
         st.head_before_fix = self.git("rev-parse", "HEAD")
-        outcome, nxt = self.run_builder(st.pending_fix, "fix")
+        outcome, nxt = self.build_with_retry(st.pending_fix, "fix")
         if st.orch and nxt == "Check" and self.git("rev-parse", "HEAD") == st.head_before_fix and not self.dirty():
             return self.stop("empty fix: the fix round changed nothing")
         if nxt == "Check":
@@ -628,7 +664,7 @@ class Runner(NodesMixin):
             return self.ready(verdict)
         if st.fix_round >= st.max_fix:
             return self.stop("verifier FAIL at the fix-round cap")
-        self.write_fix_prompt([f"- {x}" for x in reasons])
+        self.write_fix_prompt([f"- {x}" for x in reasons], "verifier reasons")
         return "FAIL", "Fix"
 
     def ready(self, outcome):

@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""forge outcome reviews (C10): the due list the board mirrors, and the check on a recorded verdict. Reads the vault; writes nothing.
+
+usage: outcome due --project P [--epic SLUG]   # exit 1 when a review is due, or when the vault or config cannot be read
+       outcome check --project P --epic SLUG   # exit 1 on any refusal, and on anything it cannot read
+"""
+import argparse, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, outcome
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", choices=("due", "check"))
+    ap.add_argument("--project", required=True)
+    ap.add_argument("--epic", help="the slug in Epic-<slug>.md")
+    a = ap.parse_args()
+    if a.cmd == "check" and not a.epic:
+        ap.error("check needs --epic SLUG")
+    try:
+        cfg = common.load_cfg()
+        if a.cmd == "due":
+            r = outcome.scan(cfg, a.project, a.epic)
+            for line in r["refused"]:
+                print("refused:", line)
+            for line in r["due"]:
+                print(line)
+            if r["off"]:
+                print(f"ok: outcome reviews are off for this project ([projects.{a.project}].outcome_review = false)")
+                return 0
+            if r["refused"]:
+                print(f"FAIL: cannot tell ({len(r['refused'])} refusal(s))")
+            elif not r["due"]:
+                print("ok: no outcome review due" + (f" for Epic-{a.epic}" if a.epic else f" in Forge/{a.project}"))
+            return 1 if (r["due"] or r["refused"]) else 0
+        name, r = outcome.check_note(cfg, a.project, a.epic)
+    except Exception as e:
+        print(f"refused: cannot run the check: {type(e).__name__}: {common.redact(str(e), 200)}")
+        return 1
+    for line in r["refused"]:
+        print("refused:", line)
+    for line in r["findings"]:
+        print("finding:", line)
+    if r["verdict"]:
+        print(f"verdict: {r['verdict']} (reviewed_on {r['reviewed_on']})")
+    print(f"ok: {name}'s outcome review is recorded" if not r["refused"] else f"FAIL: {len(r['refused'])} refusal(s); the outcome review is not recorded")
+    return 1 if r["refused"] else 0
+
+
+sys.exit(main())

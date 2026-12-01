@@ -505,7 +505,13 @@ function activity() {
 
 /* ---------- render ---------- */
 const SCREEN = {overview, board, task, lanes, roles, orchestration, gates, history, activity};
+function editingControl() {
+  const active = document.activeElement;
+  return !!(active && active.matches && active.matches('input,textarea,select,[contenteditable=true]') &&
+    active.closest && (active.closest('#view') || active.closest('dialog[open]')));
+}
 function render(navigated) {
+  if (!navigated && editingControl()) return;
   const r = S.route = parseHash(), view = $('#view');
   const focusKey = !navigated && document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null, y = window.scrollY;
   nav();

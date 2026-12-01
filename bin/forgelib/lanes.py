@@ -11,10 +11,10 @@ What it keeps from the compendium's lane driver, and what changed on purpose, is
 State that must survive a restart (pause, usage limit, pending escalations, counters, the lanes in flight) is saved in
 $FORGE_STATE_DIR/lanes/<project>/state.json. Commands arrive as JSON files in .../inbox/ and leave in .../inbox/done/ with the outcome.
 """
-import contextlib, datetime, fcntl, hashlib, json, os, re, signal, subprocess, time
+import contextlib, datetime, fcntl, hashlib, json, os, re, signal, subprocess, threading, time
 from zoneinfo import ZoneInfo
 
-from . import common, events, lanechores, ledger, orchestration, reap, runner, tasknote, vault
+from . import budget, common, events, lanechores, ledger, orchestration, reap, runner, tasknote, vault
 
 MAX_LANE_RELAUNCHES = 2
 TICK_S, INBOX_S, STATUS_S = 30.0, 5.0, 300.0
@@ -27,7 +27,7 @@ TASK_TIMEOUT_S = 7200.0
 NOTE_CAP, TAIL_CAP, COUNTS_MAX = 6000, 4000, 20
 DECISIONS = ("retry", "re-tier", "split", "re-spec", "park")
 ID_RE = re.compile(r"^[A-Za-z]+-\d+[a-z]?(?=-|$)")
-RESET_RE = re.compile(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?(?:\s*\(([A-Za-z_]+(?:/[A-Za-z_+-]+)+)\))?", re.I)
+RESET_RE = re.compile(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?(?:\s*\(([A-Za-z_]+(?:/[A-Za-z_+-]+)+|UTC)\))?", re.I)
 KEEP_ENV = {"PATH", "HOME", "TERM", "LANG", "USER", "TMPDIR"}  # TMPDIR: /tmp in WSL is RAM-backed and small; a project can point it at disk
 DROP_ENV = {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"}
 DROP_PREFIX = ("ANTHROPIC_", "ZAI_", "OPENAI_", "OPENROUTER_")
@@ -91,16 +91,42 @@ def newest_nvm_bin(home=None):
 
 
 def parse_decision(text):
-    for line in (text or "").splitlines():
-        if line.strip():
-            m = re.match(r"^DECISION:\s*([A-Za-z-]+)", line.strip())
-            return m.group(1).lower() if m else None
-    return None
+    """The decision word of a reply, or None. The DECISION line starts its own line, after the ranked hypotheses (parse_reply)."""
+    return (parse_reply(text) or {}).get("word")
+
+
+HYPOTHESIS = re.compile(r"^\s*(\d+)[.)]\s+(\S.*)$")
+
+
+def parse_reply(text):
+    """The escalation call's reply (C2) as {hypotheses, word, cause, why, change}, or None when it has no DECISION line at the start of a line
+    or fewer than 2 / more than 3 numbered hypotheses before it. CAUSE is `CAUSE: <one of the five> - <why>`; CHANGE says what is different
+    next time. A reply without ranked hypotheses is unparseable: it goes to the PO, never to a retry."""
+    lines = (text or "").splitlines()
+    at = next((i for i, l in enumerate(lines) if re.match(r"^DECISION:\s*[A-Za-z-]+", l)), None)
+    if at is None:
+        return None
+    hyps = [m.group(2).strip() for m in map(HYPOTHESIS.match, lines[:at]) if m]
+    if not 2 <= len(hyps) <= 3:
+        return None
+    out = {"hypotheses": hyps, "word": re.match(r"^DECISION:\s*([A-Za-z-]+)", lines[at]).group(1).lower(), "cause": None, "why": "", "change": ""}
+    for l in lines[at + 1:]:
+        m = re.match(r"^(CAUSE|CHANGE):\s*(.*)$", l)
+        if not m:
+            continue
+        if m.group(1) == "CHANGE":
+            out["change"] = out["change"] or m.group(2).strip()
+        elif out["cause"] is None:
+            body = m.group(2).strip()
+            cause = next((c for c in budget.CAUSES if body.lower().startswith(c)), None)
+            out["cause"] = cause or ""
+            out["why"] = re.sub(r"^[\s:;,.\-–—]+", "", body[len(cause):]) if cause else body
+    return out
 
 
 def lock_free(rundir):
     """True when no runner holds this Task's lock (the kernel drops a dead process's lock, so this is the liveness test)."""
-    path = os.path.join(rundir, "lock")
+    path = runner.lock_path(rundir)
     if not os.path.exists(path):
         return True
     fd = os.open(path, os.O_RDWR)
@@ -270,11 +296,12 @@ class Lanes:
         self.gate_cache = {}  # task id -> (time, result)
         self.lane_states = {}  # lane number -> (status, task, reason): what was last emitted
         self.status_lines = {}  # task id -> ([stage, fix round], line)
+        self.now_lines = {}  # task id -> ((ledger mtime, size, needs_user), standup line)
         self.last_status, self.draining, self.doc = 0.0, False, None
         self.llm_loop, self.last_llm_loop = llm_loop, -LLM_LOOP_S
         s = common.read_json(os.path.join(self.dir, "state.json"), {})
         self.s = {"paused_until": 0.0, "usage_limit_hit": False, "limited": [], "pending_escalations": {}, "escalation_failures": {}, "stalled": [],
-                  "recovered": [], "paused_tasks": [], "awaiting": [], "refusals": {}, "last_checks": 0.0, "checks_failed": "", "adopt": {}, "relaunch": [],
+                  "recovered": [], "paused_tasks": [], "awaiting": [], "refusals": {}, "last_checks": 0.0, "checks_failed": "", "adopt": {}, "relaunch": [], "granted": {},
                   **{k: v for k, v in s.items()}}
         self.adopt()
 
@@ -337,6 +364,7 @@ class Lanes:
                 self.lanes[tid] = {"lane": a["lane"], "handle": h, "started": a["started"], "tier": a.get("tier", 2), "run_id": a.get("run_id")}
             else:
                 del self.s["adopt"][tid]
+                self.s["recovered"] = [x for x in self.s["recovered"] if x != tid]
 
     # ---- one pass
 
@@ -414,6 +442,8 @@ class Lanes:
             return f"refused: unknown command {name!r}"
         if tid not in tasks:
             return f"refused: no such Task {tid!r}"
+        epochs = self.s.setdefault("command_epochs", {})
+        epochs[tid] = epochs.get(tid, 0) + 1
         return getattr(self, "cmd_" + name)(tasks[tid], cmd.get("args") or {})
 
     def cmd_kill(self, t, args):
@@ -577,7 +607,7 @@ class Lanes:
         with contextlib.suppress(OSError), open(os.path.join(self.dir, "crashes.log"), "a") as f:
             f.write(f"{common.iso()} {tid} exit {rc} at node {stage} (relaunches so far {t['lane_relaunches']})\n")
         if t["lane_relaunches"] >= MAX_LANE_RELAUNCHES:
-            self.hard_block(t, f"the runner died {t['lane_relaunches'] + 1} times", f"died at node {stage}")
+            self.hard_block(t, f"the runner died {t['lane_relaunches'] + 1} times", f"died at node {stage}", "runner_died")
             return
         self.write(tid, {"lane_relaunches": t["lane_relaunches"] + 1})
         if tid not in self.s["relaunch"]:
@@ -610,50 +640,105 @@ class Lanes:
             common.log_error("lanes.chore_reset", ex)
             return None
 
+    def responsive_call(self, fn, *args):
+        result, errors = [], []
+        def work():
+            try:
+                result.append(fn(*args))
+            except BaseException as ex:
+                errors.append(ex)
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            worker.join(INBOX_S)
+            if worker.is_alive():
+                self.process_inbox()
+        if errors:
+            raise errors[0]
+        return result[0]
+
     # ---- escalation (Opus decides once; D11 redaction)
 
     def escalate(self, t, issue, tail):
         tid = t["id"]
         if t["escalations"] >= 1:
-            self.hard_block(t, "second failure after an Opus decision", issue)
+            self.hard_block(t, "second failure after an Opus decision", issue, "repeat")
             return
         self.write(tid, {"escalations": t["escalations"] + 1})  # counted before the call, so a crash cannot grant a second
         self.s["pending_escalations"].pop(tid, None)
-        prompt = ("ESCALATION\nA Forge Task's runner stopped. Decide what happens next. You have no tools and cannot look at "
-                  "anything else: answer from the text below. Reply with a first line `DECISION: <word>` where word is one of "
-                  "retry, re-tier, split, re-spec, park, then a short reason.\n\n"
-                  f"ISSUE: {common.redact(issue, 400)}\n\nTASK NOTE:\n{common.redact_block(self.note_text(t), NOTE_CAP)}\n\n"
+        attempts = "\n".join(common.redact(x, 300) for x in budget.task_history(self.project, tid)) or "none recorded"
+        prompt = ("ESCALATION\nA Forge Task's runner stopped. Diagnose it, then decide what happens next. You have no tools and cannot look "
+                  "at anything else: answer from the text below. Reply in exactly this shape, nothing before it:\n"
+                  "1. the most likely reason it keeps failing (one line)\n2. the next most likely (one line); an optional 3.\n"
+                  "That is 2-3 ranked numbered hypotheses, then a line starting `DECISION: <word>` where word is one of retry, re-tier "
+                  "(one tier stronger), split, re-spec, park, then `CAUSE: <one of: " + "; ".join(budget.CAUSES) + "> - <one line why>`, "
+                  "then `CHANGE: <what is different on the next attempt>` (required for retry: an unchanged retry is refused).\n\n"
+                  f"ISSUE: {common.redact(issue, 400)}\n\nATTEMPTS SO FAR:\n{attempts}\n\nTASK NOTE:\n{common.redact_block(self.note_text(t), NOTE_CAP)}\n\n"
                   f"LOG TAIL:\n{common.redact_block(tail, TAIL_CAP)}\n")
-        rc, text = self.opus.ask(prompt, common.vault_forge(self.cfg), child_env(extra_allow=self.lc.get("env_allow", ()), nvm_bin=self.nvm_bin, timeouts=False))
+        epoch = self.s.get("command_epochs", {}).get(tid, 0)
+        rc, text = self.responsive_call(self.opus.ask, prompt, common.vault_forge(self.cfg), child_env(extra_allow=self.lc.get("env_allow", ()), nvm_bin=self.nvm_bin, timeouts=False))
+        if epoch != self.s.get("command_epochs", {}).get(tid, 0):
+            self.s["pending_escalations"].pop(tid, None)
+            return  # an explicit user command wins over the in-flight model response
         if rc != 0:
             self.write(tid, {"escalations": t["escalations"]})  # a failed call is not a decision
             n = self.s["escalation_failures"].get(tid, 0) + 1
             self.s["escalation_failures"][tid] = n
             if n >= MAX_ESCALATION_CALL_FAILURES:
-                self.hard_block(t, "the Opus escalation call failed three times", issue)
+                self.hard_block(t, "the Opus escalation call failed three times", issue, "diagnosis_down")
                 self.s["escalation_failures"].pop(tid, None)
                 return
             self.s["pending_escalations"][tid] = {"at": self.clock.now() + ESCALATION_BACKOFF[min(n - 1, 1)], "issue": issue, "tail": common.redact_block(tail, TAIL_CAP)}
             return
         self.s["escalation_failures"].pop(tid, None)
-        self.apply_decision(t, parse_decision(text), issue, text)
+        self.apply_decision(t, parse_reply(text), issue, text)
 
-    def apply_decision(self, t, word, issue, text):
+    def apply_decision(self, t, rep, issue, text):
+        """`rep` is parse_reply(): None (no DECISION line, or not 2-3 hypotheses) goes to the PO. A retry needs a stated change (written for
+        the runner, which hands it to bin/build as --changed); a re-tier goes ONE step UP, counted against the budget. Every other outcome is a
+        PO stop with the escalation block (one generator, budget.stop_block)."""
         tid = t["id"]
+        word = rep["word"] if rep else None
         self.record(t, f"decision: {word or 'unparseable'}", issue, text)
-        if word == "retry":
-            self.write(tid, {"status": "todo", "blocked_reason": ""})
-        elif word == "re-tier":
-            self.write(tid, {"status": "todo", "blocked_reason": "", "tier": 3 if t["tier"] == 2 else 2})
-        else:
-            self.write(tid, {"status": "blocked", "needs_user": True, "blocked_reason": f"HARD: Opus decided {word or 'unparseable'}"})
         self.s["relaunch"] = [x for x in self.s["relaunch"] if x != tid]
+        go = None
+        if rep is None:
+            self.po_stop(t, "unparseable", "HARD: Opus decided unparseable", rep)
+        elif word == "retry":
+            go = budget.stated(rep["change"])
+            if not go:
+                self.po_stop(t, "no_change", "HARD: Opus decided retry but stated no change", rep)
+        elif word == "re-tier":
+            new, code = budget.tier_up(self.project, tid, t["tier"], cfg=self.cfg)
+            if code:
+                self.po_stop(t, code, f"HARD: re-tier refused ({code})", rep)
+            else:
+                go = budget.stated(f"moved from tier {t['tier']} to tier {new}" + (f": {rep['change']}" if rep["change"] else ""))
+                self.write(tid, {"tier": new})
+                self.s["granted"][tid] = new
+        else:
+            self.po_stop(t, "decision", f"HARD: Opus decided {word}", rep, word)
+        if not go:
+            return
+        common.write_atomic(os.path.join(self.rundir(tid), "changed"), go)
+        self.write(tid, {"status": "todo", "blocked_reason": ""})
         self.s.setdefault("restart", [])
-        if tid not in self.s["restart"] and word in ("retry", "re-tier"):
+        if tid not in self.s["restart"]:
             self.s["restart"].append(tid)
 
-    def hard_block(self, t, why, issue):
-        self.write(t["id"], {"status": "blocked", "needs_user": True, "blocked_reason": f"HARD: {why}"})
+    def po_stop(self, t, code, reason, rep=None, word=""):
+        """Every stop that needs the PO: status blocked, needs_user, stop_reason po-decision, the block under `## Escalation` in the note, and
+        printed. The cause class and its one line come from the escalation call when it gave them; otherwise the stop's own default."""
+        rep = rep or {}
+        block = budget.stop_block(self.project, t["id"], code, tier=t["tier"], cfg=self.cfg, cause=rep.get("cause") or None, why=rep.get("why", ""),
+                                  diagnosis=(rep.get("hypotheses") or [""])[0], word=word)
+        self.write(t["id"], {"status": "blocked", "needs_user": True, "stop_reason": "po-decision", "blocked_reason": reason},
+                   "## Escalation", block.splitlines())
+        print(block, flush=True)
+        return block
+
+    def hard_block(self, t, why, issue, code="repeat"):
+        self.po_stop(t, code, f"HARD: {why}")
         self.record(t, f"hard block: {why}", issue, "")
 
     def note_text(self, t):
@@ -696,7 +781,7 @@ class Lanes:
         rc, out = self.gate_runner([os.path.expanduser(a) for a in hook], os.path.expanduser(self.lc.get("repo", ".")), env, GATE_TIMEOUT_S)
         res = {"status": "MISSING", "counts": {}}
         if rc == 0:
-            with contextlib.suppress(ValueError, TypeError, AttributeError):
+            with contextlib.suppress(ValueError, TypeError, AttributeError, IndexError):
                 d = json.loads(out.strip().splitlines()[-1])
                 if d.get("status") in ("PASS", "FAIL", "MISSING"):
                     counts = {str(k): v for k, v in list((d.get("counts") or {}).items())[:COUNTS_MAX] if isinstance(v, (int, float)) and not isinstance(v, bool)}
@@ -740,7 +825,7 @@ class Lanes:
         if self.s["checks_failed"] and now - self.s["last_checks"] < 300:
             return  # a failed check is looked at again every five minutes, not every pass
         try:
-            rc = self.checks_runner()
+            rc = self.responsive_call(self.checks_runner)
         except Exception as ex:
             common.log_error("lanes.checks", ex)
             rc = 1
@@ -755,23 +840,52 @@ class Lanes:
         for tid, t in tasks.items():
             if t["status"] != "doing" or t["needs_user"] or tid in self.lanes or tid in self.s["awaiting"] or tid in self.s["paused_tasks"]:
                 continue
-            if tid in self.s["relaunch"] or tid in self.s["recovered"] or self.live_runner(tid) or tid in self.s["pending_escalations"]:
+            if tid in self.s["relaunch"] or self.live_runner(tid) or tid in self.s["pending_escalations"]:
                 continue
             if t["lane_relaunches"] >= MAX_LANE_RELAUNCHES:
-                self.hard_block(t, f"the runner died {t['lane_relaunches']} times", "stranded in doing")
+                self.hard_block(t, f"the runner died {t['lane_relaunches']} times", "stranded in doing", "runner_died")
                 continue
             self.write(tid, {"lane_relaunches": t["lane_relaunches"] + 1})
-            self.s["recovered"].append(tid)
+            if tid not in self.s["recovered"]:
+                self.s["recovered"].append(tid)
             self.s["relaunch"].append(tid)
         # a Task's recovery is allowed again once it leaves `doing`
         self.s["recovered"] = [x for x in self.s["recovered"] if x in tasks and tasks[x]["status"] == "doing"]
 
-    def free_lane(self):
+    def clone_owners(self):
+        """Saved nonterminal Tasks own their physical clone even while held."""
+        if self.lc.get("workspace", "worktree") != "clones":
+            return {}
+        repo = os.path.expanduser(self.lc["repo"])
+        prefix = os.path.basename(repo.rstrip("/")) + "-lane"
+        root = os.path.realpath(os.path.expanduser(self.lc["clones_root"]))
+        states = common.state_dir("runner", ledger.safe(self.project))
+        owners = {}
+        for tid in os.listdir(states):
+            state = common.read_json(os.path.join(states, tid, "state.json"), {})
+            wt = os.path.realpath(state.get("worktree") or "")
+            name = os.path.basename(wt)
+            if state.get("stage") in runner.TERMINAL or os.path.dirname(wt) != root or not name.startswith(prefix):
+                continue
+            suffix = name[len(prefix):]
+            if suffix.isdigit():
+                owners.setdefault(int(suffix), set()).add(tid)
+        return owners
+
+    def free_lane(self, tid=None):
         used = {r["lane"] for r in self.lanes.values()}
-        return next((n for n in range(1, self.max_lanes() + 1) if n not in used), None)
+        owners = self.clone_owners()
+        reserved = [n for n, ids in owners.items() if ids == {tid}] if tid else []
+        candidates = reserved or list(range(1, self.max_lanes() + 1))
+        for n in candidates:
+            if n not in used and (n not in owners or owners[n] == {tid}):
+                return n
+        return None
 
     def tier_ok(self, t):
         caps = self.tier_caps()
+        if self.s["granted"].get(t["id"]) == t["tier"]:  # C2: the escalation moved this Task up (PO decision), so that tier runs here, one lane
+            caps.setdefault(t["tier"], 1)
         if t["tier"] not in caps:
             self.s["refusals"][t["id"]] = f"tier {t['tier']} is not allowed here (caps: {', '.join(map(str, sorted(caps)))})"
             return False
@@ -799,11 +913,11 @@ class Lanes:
                 self.s["relaunch"].append(tid)  # no free lane or tier slot yet: keep its place
         for tid in sorted(tasks):
             t = tasks[tid]
-            if self.is_ready(t, tasks) and self.free_lane() is not None and self.tier_ok(t):
+            if self.is_ready(t, tasks) and self.free_lane(tid) is not None and self.tier_ok(t):  # the Task's own reserved clone lane counts as free for it
                 self.start(t, fresh=True)
 
     def start(self, t, fresh=False):
-        lane = self.free_lane()
+        lane = self.free_lane(t["id"])
         if lane is None or not self.tier_ok(t):
             return False
         tid, rd = t["id"], self.rundir(t["id"])
@@ -901,6 +1015,9 @@ class Lanes:
         budget = 2  # chore calls per pass: a slow local model must not stall the scheduler
         for tid, r in sorted(self.lanes.items(), key=lambda kv: kv[1]["lane"]):
             lines.append(f"lane{r['lane']}: {tid} (tier {r['tier']}) running")
+            now = self.now_line(tid, r, tasks.get(tid) or {}, force)
+            if now:
+                lines.append(f"now {tid}: {now}")
             line, budget = self.status_line(tid, budget)
             if line:
                 lines.append(f"status {tid}: {line}")
@@ -917,6 +1034,22 @@ class Lanes:
         common.vault_write(self.cfg, self.status_rel, text)
         return True
 
+    def now_line(self, tid, lane, task, force):
+        """C3: the standup line for a running Task (budget.now_line). Made again when its ledger changes or on a forced write, never every tick, so the
+        elapsed minutes do not rewrite the status note each minute. Fail-open: "" when it cannot be made."""
+        try:
+            st = os.stat(ledger.path(self.project, tid))
+            key = (st.st_mtime_ns, st.st_size, bool(task.get("needs_user")))
+        except OSError:
+            key = None
+        have = self.now_lines.get(tid)
+        if have and have[0] == key and not force:
+            return have[1]
+        line = budget.now_line(self.project, tid, cfg=self.cfg, tier=lane.get("tier"), stage=(task.get("fm") or {}).get("stage"),
+                               needs_user=bool(task.get("needs_user")))
+        self.now_lines[tid] = (key, line)
+        return line
+
     def status_line(self, tid, budget):
         """(one line about a running Task, remaining chore budget). The line is made once per (stage, fix round) and kept."""
         stage, rounds = None, 0
@@ -925,13 +1058,18 @@ class Lanes:
             stage, rounds = st.stage, st.fix_round
         if not stage:
             return "", budget
-        key = [stage, rounds]
+        from . import uispool
+        spans = uispool.spool_tasks(self.project).get(tid, {}).get("spans", {}).values()
+        watched = [s for s in spans if s.get("end") is None and s.get("attrs", {}).get("forge.hb")]
+        stale = any(uispool.is_stale(s, self.clock.now()) for s in watched)
+        age = max((self.clock.now() - s["hb"] for s in watched), default=None)
+        key = [stage, rounds, stale]
         have = self.status_lines.get(tid)
         if have and have[0] == key:
             return have[1], budget
         if budget <= 0:
-            return (have[1] if have else lanechores.template(tid, stage, rounds)), budget
-        line, _ = lanechores.status_line(tid, stage, rounds, self.cfg, self.project)
+            return lanechores.template(tid, stage, rounds, stale=stale), budget
+        line, _ = lanechores.status_line(tid, stage, rounds, self.cfg, self.project, stale=stale, hb_age_s=age)
         self.status_lines[tid] = (key, line)
         return line, budget - 1
 

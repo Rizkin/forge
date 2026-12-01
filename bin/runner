@@ -53,9 +53,9 @@ def cfg_or_none():
         return None
 
 
-def drive(rn):
+def drive(rn, lock_fd=None):
     try:
-        stage = rn.run()
+        stage = rn.run(lock_fd=lock_fd)
     except runner.Busy:
         sys.exit("FAIL: another runner holds this Task (see the lock in " + rn.dir + ")")
     print(json.dumps(summary(rn.st), indent=1))
@@ -88,15 +88,24 @@ def main():
         p.add_argument("--task", required=True)
     a = ap.parse_args()
     rundir = runner.run_dir(a.project, a.task)
+    fd = None
+    try:
+        if a.cmd in ("run", "resume"):
+            try:
+                fd = runner.acquire(runner.lock_path(rundir))
+            except runner.Busy:
+                sys.exit(3)
+        execute(a, rundir, fd)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def execute(a, rundir, lock_fd=None):
     if a.cmd == "run":
         if os.path.exists(os.path.join(rundir, "state.json")):
             if not a.restart:
                 sys.exit("FAIL: this Task already has a run (see `status`). `resume` it, or pass --restart to start over.")
-            try:
-                fd = runner.acquire(os.path.join(rundir, "lock"))
-            except runner.Busy:
-                sys.exit("FAIL: another runner is working on this Task; not restarting under it")
-            os.close(fd)
             shutil.rmtree(rundir)
             rundir = runner.run_dir(a.project, a.task)
         orch, cfg = None, cfg_or_none()
@@ -126,7 +135,7 @@ def main():
         rn = runner.Runner(st, rundir, tools(), cfg=cfg if orch else None)
         rn.save()
         crashlog.install(rundir, a.task)
-        sys.exit(drive(rn))
+        sys.exit(drive(rn, lock_fd))
     try:
         st = runner.load_state(rundir)
     except (OSError, ValueError, TypeError):
@@ -153,7 +162,7 @@ def main():
     if st.stage in runner.TERMINAL:
         sys.exit(f"FAIL: this run already ended ({st.stage}); use `run --restart` to start over")
     crashlog.install(rundir, a.task)
-    sys.exit(drive(runner.Runner(st, rundir, tools(), cfg=cfg_or_none() if st.orch else None)))
+    sys.exit(drive(runner.Runner(st, rundir, tools(), cfg=cfg_or_none() if st.orch else None), lock_fd))
 
 
 main()

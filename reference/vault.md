@@ -24,6 +24,8 @@ Forge/<project>/spikes/<slug>.md    # <=10 lines
 Forge/<project>/map.md, D-NNN-*.md  # wayfinder (type: decision)
 ```
 
+A Story note also holds the folded acceptance pack (`bin/acceptance`, C6): `bin/acceptance record` writes it between `<!-- forge:acceptance ... -->` sentinels, and `bin/acceptance check` refuses a Story whose last Task is done but whose pack is missing, malformed, or hides a failing example (see `stages/5-validate.md`).
+
 ## Task frontmatter (single source of truth)
 ```
 type: task | story | epic | decision
@@ -52,11 +54,17 @@ resumes: 0           # of those, resumed in the same session; a resume never add
 review_rounds: 0     # distinct reviewer attempts (one per bin/review run)
 idle_min: 0          # ESTIMATE of minutes nobody worked: gaps over 20 min between ledger rows, minus 20 each. Rows are written when a step ends and the longest builder run seen was 14 minutes, so a long run can read as idle
 spend_warning: false # cost_usd > [telemetry].spend_warn_usd; board shows ⚠ $x. Never pauses work.
+budget_used: "0/3 attempts, 0/60 min, $0.00/$6.00"  # failure budget so far (forgelib/budget.py); counts of same errors, tier escalations and infra fall-throughs appear only when not zero. Cost here is ledger rows only (cost_usd above also counts transcripts)
+last_error_signature: ""  # 16 hex characters: the last failing check's test ids + error type + first message line, noise stripped
+elapsed_min: 0       # ACTIVE minutes (first start to last ledger row, minus idle gaps), the figure max_wall_minutes is checked against
+last_event: ""       # the newest ledger row in plain words, redacted, at most 140 characters: "build attempt 2 failed: test_x · AssertionError: boom". The board's Now section shows it
+# written by a budget stop (bin/build, bin/ralph), not by telemetry: status: blocked, needs_user: true, blocked_reason: "HARD: BUDGET STOP ...",
+# stop_reason: po-decision, and a "## Escalation" section (the stop in at most 10 lines, five options, a recommendation)
 ```
 Scheduler fields (written by `bin/lanes` and `bin/runner` through the vault's hash guard, read by `forgelib/vault.py:lane_fields`; a wrong shape counts as the default):
 ```
 needs_user: false        # true = a person must decide; the scheduler never launches, relaunches, recovers or escalates it
-escalations: 0           # Opus escalations spent (0 or 1); counted before the call, so a crash cannot grant a second
+escalations: 0           # Opus escalations spent (0 or 1); counted before the call, so a crash cannot grant a second. The reply needs 2-3 hypotheses and a stated change for a retry (README, "Change before retry")
 lane_relaunches: 0       # times a runner that died mid-Task was started again (hard block at 2)
 data_gate: ""            # a project marker, never a path: the Task writes a data gate that `[lanes.<project>].gate_check` reads
 wave: 1                  # free-form planning label; shown, never acted on

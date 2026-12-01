@@ -11,7 +11,8 @@ LISTING_TTL_S = 15
 IDLE_ALERT_S = 1800
 TASK_ID = re.compile(r"^([A-Za-z]+-\d+[A-Za-z]?)\b")
 STAGES = {"preflight": "Preflight", "build": "Build", "check": "Check", "review": "Review", "fix": "Fix", "verify": "Verify"}
-TELEMETRY = ("tokens_total", "cost_usd", "attempts", "fix_rounds", "fallthroughs", "turn_limit_stops", "resumes", "review_rounds", "idle_min", "spend_warning")
+TELEMETRY = ("tokens_total", "cost_usd", "attempts", "fix_rounds", "fallthroughs", "turn_limit_stops", "resumes", "review_rounds", "idle_min", "spend_warning",
+             "budget_used", "last_error_signature", "elapsed_min", "last_event")
 ENDED_STATES = ("Ready", "Stopped", "Paused", "AwaitingGate")  # any other stage, a node id or a legacy stage name, is a run in progress
 STATUSES = ("todo", "doing", "blocked", "done")
 

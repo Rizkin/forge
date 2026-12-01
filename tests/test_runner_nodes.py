@@ -1,11 +1,12 @@
 """The runner's slice 2 nodes: Doc, Brief, Ralph, Verify with tools, PR, CI, Gate (G3) and Merge, the hard stops that end in
 AwaitingGate, and the baseline rule. Every external program (claude, gh, bin/build, bin/ralph, ci-gate, watch-pr, skills) is a fake."""
 import json, os, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_runner as tr  # noqa: E402
 from test_runner import TMP, fake, git  # noqa: E402
-from forgelib import orchestration, runner, vault  # noqa: E402
+from forgelib import common, orchestration, runner, vault  # noqa: E402
 
 os.environ["FORGE_CI_RETRY_PAUSE"] = "0"
 N = [0]
@@ -56,10 +57,18 @@ def tools(d):
         open(D + "/build.argv", "a").write(json.dumps(a) + "\\n")
         n = len(open(D + "/build.argv").read().splitlines())
         print("builder_family: fakefam", file=sys.stderr)
+        if os.path.exists(D + "/build.standup"):
+            print("standup: " + open(D + "/build.standup").read().strip(), file=sys.stderr)
         exits = open(D + "/build.exits").read().split() if os.path.exists(D + "/build.exits") else []
         code = int(exits[min(n - 1, len(exits) - 1)]) if exits else 0
+        if os.path.exists(D + "/build.request"):
+            print("HARD: change request from the builder: " + open(D + "/build.request").read().strip(), file=sys.stderr)
+            sys.exit(78)
         if code:
             sys.exit(code)
+        if os.path.exists(D + "/build.budget"):
+            print("BUDGET STOP (the same error 2 times): proof/x needs your decision. Nothing more will run on it.", file=sys.stderr)
+            sys.exit(1)
         if phase == "fix" and os.path.exists(D + "/build.refuse.fix"):
             print("FAIL: fix-round cap: proof/x (production) has used 3 fix rounds (cap 3). Rebuild nothing.", file=sys.stderr)
             sys.exit(1)
@@ -134,6 +143,8 @@ def tools(d):
         wt = a[a.index("--worktree") + 1]
         open(D + "/ralph.calls", "a").write(json.dumps(a) + "\\n")
         code = int(open(D + "/ralph.exit").read()) if os.path.exists(D + "/ralph.exit") else 0
+        if os.path.exists(D + "/ralph.request"):
+            print("HARD: change request from the builder: " + open(D + "/ralph.request").read().strip(), file=sys.stderr)
         if code:
             sys.exit(code)
         open(wt + "/DONE", "w").write("x")
@@ -171,6 +182,14 @@ class Case(unittest.TestCase):
         self.wt, self.bare = remote_repo()
         self.cfg, self.note = vault_note(self.task)
         self.tools = tools(self.d)
+        # the Doc node's gates.refusal probe loads the config itself, and the G1 gate fails closed (forgelib/gates.py):
+        # point it at this test's vault, as a real run's config would
+        cfg_file = os.path.join(self.d, "config.toml")
+        with open(cfg_file, "w") as f:
+            f.write(f'[vault]\npath = "{self.cfg["vault"]["path"]}"\nforge_dir = "Forge"\n')
+        patcher = mock.patch.object(common, "CFG", cfg_file)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def start(self, check=tr.GREEN, tier=2, doc=None, cfg=True, **kw):
         self.st = runner.new_state(worktree=self.wt, task=self.task, project="rt", brief="", check=check, tier=tier, verify_model="opus",
@@ -587,23 +606,23 @@ class Baseline(Case):
     def test_a_failure_nobody_accepted_is_the_tasks_even_when_the_base_fails_it_too(self):
         # a test that fails on main because the Task's module does not exist yet is a legitimate red, not a baseline failure
         self.run_(check=self.BASE_AND_HEAD_RED, max_fix=1)
-        self.assertEqual(self.st.stage, "Stopped")
-        self.assertIn("tests still failing", self.st.stop_reason)
+        self.assertEqual(self.st.stage, "AwaitingGate")  # G-07 F01: an exhausted fix cap waits for the user
+        self.assertIn("tests still failing", self.st.gate["summary"])
         self.assertFalse(self.st.baseline_failed)
         self.assertEqual(self.st.fix_round, 1)
 
     def test_a_new_failure_on_top_of_the_baseline_is_the_tasks(self):
         self.accept("tests/t.py::test_old")
         self.run_(check=self.HEAD_ADDS_ONE, max_fix=1)
-        self.assertEqual(self.st.stage, "Stopped")
-        self.assertIn("tests still failing", self.st.stop_reason)
+        self.assertEqual(self.st.stage, "AwaitingGate")  # G-07 F01
+        self.assertIn("tests still failing", self.st.gate["summary"])
         self.assertFalse(self.st.baseline_failed)
 
     def test_an_accepted_failure_in_a_file_the_task_touched_is_the_tasks(self):
         self.accept("tests/t.py::test_old")
         put(self.d, "build.extra", json.dumps({"tests/t.py": "# the Task edited this test file\n"}))
         self.run_(check=self.BASE_AND_HEAD_RED, max_fix=1)
-        self.assertEqual(self.st.stage, "Stopped")
+        self.assertEqual(self.st.stage, "AwaitingGate")  # G-07 F01
         self.assertFalse(self.st.baseline_failed)
 
     def test_the_base_is_only_run_when_the_project_accepted_something(self):
@@ -645,6 +664,38 @@ class FixCap(Case):
         self.decide("approve")
         self.assertEqual(self.st.stage, "Ready", self.st.stop_reason)
 
+    def test_the_standup_line_bin_build_printed_reaches_the_lane_log(self):
+        import contextlib, io
+        put(self.d, "build.standup", "T-9 · stage build · 2/3 attempts · crossed 50% of attempts")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.run_()
+        lines = [l for l in out.getvalue().splitlines() if "crossed 50% of attempts" in l]
+        self.assertEqual(len(lines), 1, out.getvalue())
+        self.assertTrue(lines[0].startswith("standup: T-9"), lines)
+
+    def test_a_budget_stop_is_a_gate_in_an_orchestration_run_and_never_a_second_try(self):
+        put(self.d, "build.budget", "1")
+        self.run_()
+        self.assertEqual(self.st.stage, "AwaitingGate")
+        self.assertEqual(self.st.gate["gate"], "hard_stop")
+        self.assertIn("BUDGET STOP", self.st.gate["summary"])
+        self.assertEqual(len(lines(self.d, "build.argv")), 1)
+
+    def test_a_budget_stop_stops_a_legacy_run(self):
+        d, st, rd = tr.make()
+        rn = runner.Runner(st, rd, tr.fakes(d))
+        bad = fake(d, "budget.py", """
+            print("builder_family: fakefam", file=sys.stderr)
+            print("BUDGET STOP (3 builder attempts, each failing differently): x needs your decision.", file=sys.stderr)
+            sys.exit(1)
+        """)
+        rn.tools.build = [sys.executable, bad]
+        rn.save()
+        rn.run()
+        self.assertEqual(st.stage, "Stopped")
+        self.assertIn("BUDGET STOP", st.stop_reason)
+
     def test_legacy_runs_keep_stopping_on_a_refused_fix(self):
         d, st, rd = tr.make()
         rn = runner.Runner(st, rd, tr.fakes(d))
@@ -657,6 +708,46 @@ class FixCap(Case):
         rn.save()
         rn.run()
         self.assertEqual(st.stage, "Stopped")
+
+
+class ChangeRequest(Case):
+    """C11: a builder that needs a change past the G2 commitment boundary holds the Task for the user: no fix round, no review."""
+
+    def test_a_change_request_is_a_hard_stop_naming_the_request(self):
+        put(self.d, "build.request", "the report needs a new column, which changes acceptance example E2")
+        self.run_()
+        self.assertEqual(self.st.stage, "AwaitingGate")
+        self.assertEqual((self.st.gate["gate"], self.st.gate["node"]), ("hard_stop", "build"))
+        self.assertIn("new column, which changes acceptance example E2", self.st.gate["summary"])
+        self.assertEqual(self.fm()["status"], "blocked")
+        self.assertIn("change request", self.fm()["blocked_reason"])
+        self.assertEqual([a[a.index("--phase") + 1] for a in lines(self.d, "build.argv")], ["build"])
+        self.assertNotIn("review", self.ids())
+
+    def test_a_change_request_from_ralph_is_the_same_hard_stop(self):
+        put(self.d, "ralph.exit", "78")
+        put(self.d, "ralph.request", "split this Task in two")
+        self.run_(tier=4)
+        self.assertEqual(self.st.stage, "AwaitingGate", self.st.stop_reason)
+        self.assertEqual((self.st.gate["gate"], self.st.gate["node"]), ("hard_stop", "ralph"))
+        self.assertIn("split this Task in two", self.st.gate["summary"])
+        self.assertEqual(self.fm()["status"], "blocked")
+        self.assertEqual(lines(self.d, "build.argv"), [])
+        self.assertNotIn("review", self.ids())
+
+    def test_legacy_runs_stop_on_a_change_request(self):
+        d, st, rd = tr.make()
+        rn = runner.Runner(st, rd, tr.fakes(d))
+        cr = fake(d, "cr.py", """
+            print("builder_family: fakefam", file=sys.stderr)
+            print("HARD: change request from the builder: drop the --sep flag", file=sys.stderr)
+            sys.exit(78)
+        """)
+        rn.tools.build = [sys.executable, cr]
+        rn.save()
+        rn.run()
+        self.assertEqual(st.stage, "Stopped")
+        self.assertIn("drop the --sep flag", st.stop_reason)
 
 
 class EmptyDiff(Case):

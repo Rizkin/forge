@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""forge prior art: the check G1 needs (C7). Reads the Epic and Forge/<P>/Prior-art.md; writes nothing and fetches nothing.
+
+usage: priorart check --project P --epic SLUG              # refusals, waivers, and the hash to record as prior_art_approved at G1
+       priorart check --project P --epic SLUG --approved   # also refuse unless prior_art_approved matches: run before Stage 2
+Exit 1 on any refusal, and on anything it cannot read.
+"""
+import argparse, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import common, priorart
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", choices=("check",))
+    ap.add_argument("--project", required=True)
+    ap.add_argument("--epic", required=True, help="the slug in Epic-<slug>.md")
+    ap.add_argument("--approved", action="store_true", help="also require prior_art_approved to match the current hash")
+    a = ap.parse_args()
+    try:
+        root = os.path.join(common.vault_forge(common.load_cfg()), a.project)
+        epic = _read(os.path.join(root, f"Epic-{a.epic}.md"))
+        if epic is None:
+            print(f"refused: no Epic-{a.epic}.md in Forge/{a.project}")
+            return 1
+        r = (priorart.approval if a.approved else priorart.check)(epic, _read(os.path.join(root, "Prior-art.md")))
+    except Exception as e:
+        print(f"refused: cannot run the check: {type(e).__name__}: {common.redact(str(e), 200)}")
+        return 1
+    for line in r["refused"]:
+        print("refused:", line)
+    for line in r["waived"]:
+        print("waived:", line)
+    print(f"hash: {r['hash']}")
+    print("ok: prior art is complete" if not r["refused"] else f"FAIL: {len(r['refused'])} refusal(s); G1 cannot pass")
+    return 1 if r["refused"] else 0
+
+
+sys.exit(main())

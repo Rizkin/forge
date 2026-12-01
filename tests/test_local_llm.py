@@ -142,7 +142,7 @@ class Routes(Base):
         self.assertEqual(b["format"], SCHEMA)
         self.assertEqual(b["model"], "lfm3")
         self.assertEqual(b["keep_alive"], "30m")
-        self.assertEqual(b["options"], {"temperature": 0, "num_ctx": 8192})
+        self.assertEqual(b["options"], {"temperature": 0, "num_ctx": 8192, "num_predict": 512})  # G-07 L06: the answer is capped
         self.assertEqual(b["messages"][-1], {"role": "user", "content": MARKER})
         self.assertEqual(self.claude_calls(), [])
 

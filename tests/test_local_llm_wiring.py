@@ -147,6 +147,10 @@ class BuildErrorLabel(Base):
         if local:
             with open(cfgfile, "a") as f:
                 f.write(f'\n[local_llm]\nenabled = true\nurl = "http://127.0.0.1:{self.fake.port}"\nmodel = "lfm3"\nkeep_alive = "30m"\ntimeout_s = 2\n')
+        vault = os.path.join(fake, "vault")  # bin/build's G1 gate fails closed without a readable vault (forgelib/gates.py)
+        os.makedirs(os.path.join(vault, "Forge"))
+        with open(cfgfile, "a") as f:
+            f.write(f'\n[vault]\npath = "{vault}"\nforge_dir = "Forge"\n')
         env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_DIR=fake, FAKE_RESULT=text, FORGE_CONFIG=cfgfile,
                    FORGE_STATE_DIR=self.state)
         wt = repo(task)
@@ -257,7 +261,7 @@ class LocalLlmCheck(Base):
 class E9Guard(unittest.TestCase):
     """No gate, review, verify, escalation or G3 code path may call the local model: only these files mention the module."""
     ALLOWED = {"bin/forgelib/local_llm.py", "bin/forgelib/render.py", "bin/build", "bin/forgelib/checks.py", "bin/forgelib/lanechores.py",
-               "tests/test_local_llm.py", "tests/test_local_llm_wiring.py", "tests/test_lane_chores.py",
+               "tests/test_local_llm.py", "tests/test_local_llm_wiring.py", "tests/test_lane_chores.py", "tests/test_g07_chores.py", "tests/test_g07_minors.py",
                # slice 3b: the improvement loop (it reads the decision log and the prompt store; it is never on a decision path)
                "bin/llm-loop", "bin/forgelib/local_llm_evals.py", "bin/forgelib/local_llm_loop.py", "bin/forgelib/local_llm_versions.py",
                "bin/forgelib/uillm.py", "tests/test_llm_evals.py", "tests/test_llm_loop.py", "tests/test_llm_api.py"}
@@ -267,12 +271,14 @@ class E9Guard(unittest.TestCase):
     FORBIDDEN_NAME = ("review", "verify", "gate", "runner", "ralph")
 
     def files(self):
-        for dp, dn, fn in os.walk(ROOT):
-            dn[:] = [d for d in dn if d not in (".git", "node_modules", "__pycache__")]
-            for f in fn:
-                path = os.path.join(dp, f)
-                if os.path.splitext(f)[1] in self.CODE and not os.path.islink(path):
-                    yield os.path.relpath(path, ROOT)
+        """The repo's tracked files: git-ignored caches and untracked scratch are not forge's code."""
+        out = subprocess.run(["git", "-C", ROOT, "ls-files", "-z"], capture_output=True, text=True, check=True).stdout
+        tracked = [p for p in out.split("\0") if p]
+        self.assertTrue(tracked, "git ls-files listed nothing; the scan would pass vacuously")
+        for rel in tracked:
+            path = os.path.join(ROOT, rel)
+            if os.path.splitext(rel)[1] in self.CODE and not os.path.islink(path):
+                yield rel
 
     def test_only_the_listed_files_mention_local_llm(self):
         hits = set()

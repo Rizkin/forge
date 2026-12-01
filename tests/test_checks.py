@@ -46,6 +46,11 @@ class Runner(unittest.TestCase):
         r = self.run_with([("opt", "optional", "provider")], {"opt": lambda c: checks.R("fail", "down")})
         self.assertEqual(checks.status(r)[0], "amber")
 
+    def test_a_check_may_escalate_itself_to_required_and_then_blocks(self):
+        r = self.run_with([("opt", "optional", "machine")], {"opt": lambda c: checks.R("fail", "down", level="required")})
+        self.assertEqual(checks.status(r)[:2], ("red", ["opt"]))
+        self.assertEqual(r["opt"]["level"], "required")
+
     def test_required_failure_blocks(self):
         r = self.run_with([("req", "required", "machine"), ("opt", "optional", "machine")],
                           {"req": lambda c: checks.R("fail", "no"), "opt": lambda c: checks.R("pass")})
@@ -69,6 +74,22 @@ class Runner(unittest.TestCase):
             self.assertEqual(sorted(checks.run(Ctx("quick", "p"))[0]), ["a", "c"])
             self.assertEqual(sorted(checks.run(Ctx("full", "p"))[0]), ["a", "b", "c"])
             self.assertEqual(sorted(checks.run(Ctx("full", None))[0]), ["a"])
+
+    def test_scoped_entry_runs_only_for_its_projects(self):
+        entries = reg(("shared", "required", "project"), ("mine", "required", "project"))
+        entries[1]["projects"] = ["lab"]
+        ok = {k: (lambda c: checks.R("pass")) for k in ("shared", "mine")}
+        with mock.patch.object(checks, "registry", return_value=entries), mock.patch.dict(checks.IMPL, ok, clear=True):
+            self.assertEqual(sorted(checks.run(Ctx("full", "lab"))[0]), ["mine", "shared"])
+            self.assertEqual(sorted(checks.run(Ctx("full", "forge-selftest"))[0]), ["shared"])
+            self.assertEqual(sorted(checks.run(Ctx("full", None))[0]), [])
+
+    def test_only_cannot_pull_in_a_scoped_entry_for_another_project(self):
+        entries = reg(("mine", "required", "project"))
+        entries[0]["projects"] = ["lab"]
+        with mock.patch.object(checks, "registry", return_value=entries), \
+                mock.patch.dict(checks.IMPL, {"mine": lambda c: checks.R("pass")}, clear=True):
+            self.assertEqual(checks.run(Ctx("full", "other"), only=["mine"])[0], {})
 
     def test_details_are_redacted(self):
         r = self.run_with([("x", "required", "machine")], {"x": lambda c: checks.R("fail", f"bad key {FAKE_KEY}", f"hint {FAKE_KEY}")})
@@ -200,3 +221,115 @@ class NoOpenRouterRouting(unittest.TestCase):
             with mock.patch.object(checks.common, "FORGE", d):
                 r = self.result({"reviewers": {}, "roles": {}})
         self.assertEqual((r["result"], "bin/review" in r["detail"]), ("fail", True))
+
+
+class LiveForgePinned(unittest.TestCase):
+    def live(self, op=None):
+        d = tempfile.mkdtemp(prefix="forge-live-")
+        g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+        g("init", "-q")
+        open(os.path.join(d, "SKILL.md"), "w").write("forge\n")
+        g("add", ".")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pin")
+        if op:
+            op(d, g)
+        return d
+
+    def result(self, d):
+        with mock.patch.object(checks.common, "LIVE_FORGE", d):
+            return checks.c_live_forge_pinned(None)
+
+    def run_one(self, d):
+        from types import SimpleNamespace
+        with mock.patch.object(checks.common, "LIVE_FORGE", d):
+            results, _ = checks.run(SimpleNamespace(cfg={}, mode="full", project=None), only={"live-forge-pinned"})
+        return results
+
+    def test_pinned_clean_copy_passes(self):
+        d = self.live(lambda d, g: g("tag", "forge-stable"))
+        r = self.result(d)
+        self.assertEqual(r["result"], "pass")
+        self.assertIn("forge-stable", r["detail"])
+
+    def test_an_annotated_forge_stable_tag_peels_to_its_commit(self):
+        d = self.live(lambda d, g: g("-c", "user.name=t", "-c", "user.email=t@t", "tag", "-a", "-m", "pin", "forge-stable"))
+        r = self.result(d)
+        self.assertEqual(r["result"], "pass", r)
+
+    def test_drift_from_the_tag_fails(self):
+        def drift(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("changed\n")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drift")
+        r = self.result(self.live(drift))
+        self.assertEqual(r["result"], "fail")
+        self.assertIn("forge-stable", r["detail"])
+
+    def test_dirty_copy_fails(self):
+        def dirty(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("uncommitted\n")
+        r = self.result(self.live(dirty))
+        self.assertEqual(r["result"], "fail")
+        self.assertIn("local edits", r["detail"])
+
+    def drifted(self):
+        def drift(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("changed\n")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drift")
+        return self.live(drift)
+
+    def test_a_drift_refusal_says_how_to_move_the_tag_and_where_to_run_it(self):
+        d = self.drifted()
+        hint = self.result(d)["hint"]
+        self.assertIn(f"git -C {d} tag -f forge-stable HEAD", hint)
+
+    def test_the_drift_refusal_says_in_words_when_to_move_the_tag_and_how_else_to_go_back(self):
+        r = self.result(self.drifted())
+        self.assertIn("updated on purpose", r["detail"])
+        self.assertIn("move the tag", r["detail"])
+        self.assertIn("check out forge-stable", r["detail"])
+
+    def test_a_local_edits_refusal_says_to_commit_then_move_the_tag(self):
+        def dirty(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("uncommitted\n")
+        d = self.live(dirty)
+        r = self.result(d)
+        self.assertIn("commit or stash them first", r["detail"])
+        self.assertIn("move the tag", r["detail"])
+        self.assertIn(f"git -C {d} tag -f forge-stable HEAD", r["hint"])
+
+    def test_moving_the_tag_with_the_hinted_command_clears_the_refusal(self):
+        d = self.drifted()
+        self.assertEqual(self.result(d)["result"], "fail")
+        subprocess.run(["git", "-C", d, "tag", "-f", "forge-stable", "HEAD"], check=True, capture_output=True)
+        self.assertEqual(self.result(d)["result"], "pass")
+
+    def test_missing_tag_fails_with_the_pending_decision_hint(self):
+        r = self.result(self.live())
+        self.assertEqual(r["result"], "fail")
+        self.assertIn("pending PO confirmation", r["hint"])
+
+    def test_not_a_clone_fails(self):
+        r = self.result(tempfile.mkdtemp(prefix="forge-live-"))
+        self.assertEqual(r["result"], "fail")
+        self.assertIn("not a git clone", r["detail"])
+
+    def test_a_drift_from_a_real_pin_blocks_preflight(self):
+        def drift(d, g):
+            g("tag", "forge-stable")
+            open(os.path.join(d, "SKILL.md"), "w").write("changed\n")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drift")
+        r = self.run_one(self.live(drift))
+        self.assertEqual(checks.status(r)[:2], ("red", ["live-forge-pinned"]))
+        self.assertEqual(r["live-forge-pinned"]["level"], "required")
+
+    def test_without_the_tag_it_only_warns_until_the_po_pins(self):
+        r = self.run_one(self.live())
+        self.assertEqual(r["live-forge-pinned"]["result"], "warn")
+        self.assertEqual(checks.status(r), ("amber", [], ["live-forge-pinned"]))

@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""forge failure budget: read-only views.
+
+usage: budget show --project P --task T     the limits, what the Task has used, and whether the next run would be refused
+       budget calibrate USAGE_DIR           per-tier medians and p90s from a usage ledger tree (JSON), for proposals/budget-calibration.md
+Nothing here changes a Task: the stop itself is written by bin/build and bin/ralph (forgelib/budget.py).
+"""
+import argparse, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forgelib import budget, common, ledger
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("show")
+    s.add_argument("--project", required=True)
+    s.add_argument("--task", required=True)
+    s.add_argument("--tier", type=int)
+    c = sub.add_parser("calibrate")
+    c.add_argument("root")
+    a = ap.parse_args()
+    if a.cmd == "calibrate":
+        print(json.dumps(budget.calibrate(a.root), indent=1))
+        return
+    rows = ledger.read(a.project, a.task)
+    from forgelib import render
+    m = budget.measure([r for r in rows if r.get("kind", "call") == "call"], [r for r in rows if r.get("kind") == "event"],
+                       common.read_json(render.meta_path(a.project, a.task), {}))
+    lim = budget.defaults(common.load_cfg(), a.tier)
+    print("budget:", budget.used_text(m, lim))
+    hit = budget.exhausted(m, lim)
+    print("next run:", "REFUSED, " + budget.STOPS[hit[0]][0].split("{")[0].strip() if hit else "allowed")
+
+
+if __name__ == "__main__":
+    main()

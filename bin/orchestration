@@ -5,7 +5,8 @@ global default, and only through apply-proposal.
 usage: orchestration show  --project P [--task T]    # the merged pipeline as a table, the levels found, problems, validation, approval
        orchestration check --project P [--task T]    # validation refusals and merge problems only; exit 1 if there are any
        orchestration note  --project P               # the text of Forge/<P>/Orchestration.md written from the global default (for the note writer)
-       orchestration hash  --project P               # sha256 of the project note's JSON block (the approved_hash value), or of the default
+       orchestration hash  --project P               # sha256 of the project note's JSON block (the approved_hash value), or of the default;
+                                                     # refused (exit 1) while an open Epic's G1 prior art is missing, unapproved or changed
        orchestration apply-proposal FILE [--check] [--confirm-remove-hard-gate]
                                                      # apply a proposal the UI wrote to $FORGE_STATE_DIR/proposals: validates it, prints the diff,
                                                      # rewrites reference/orchestration.json. It never commits: review the diff, then commit.
@@ -15,7 +16,7 @@ usage: orchestration show  --project P [--task T]    # the merged pipeline as a 
 """
 import argparse, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from forgelib import common, orchestration as orch, orchsave, vault
+from forgelib import common, orchestration as orch, orchsave, priorart, vault
 
 
 def pending(a):
@@ -67,6 +68,10 @@ def main():
     if a.cmd == "note":
         sys.stdout.write(orch.render_note(a.project, r["levels"]["global"]))
     elif a.cmd == "hash":
+        why = priorart.gate_project(common.load_cfg(), a.project)
+        if why:
+            print(why)
+            sys.exit(1)
         print(orch.hash_field(r["levels"]["project"] if r["levels"]["project"] is not None else r["levels"]["global"]))
     elif a.cmd == "check":
         for line in r["problems"] + r["validation"]:

@@ -294,6 +294,66 @@ def c_forge_repo_clean(ctx):
     return R("fail", "stray .git/opencode marker") if os.path.exists(os.path.join(common.FORGE, ".git", "opencode")) else R("pass", "")
 
 
+def _git_common(path):
+    rc, out, _ = common.sh(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=5)
+    return os.path.realpath(out.strip()) if rc == 0 and out.strip() else None
+
+
+def targets_forge(repo):
+    """True when the repo a run works on is forge itself: a checkout, clone or worktree sharing git history with the running
+    copy or the live copy (the worktree a forge upgrade builds in counts). Unreadable means not forge here; the caller's pin
+    check still runs, and a repo that cannot be judged is never a reason to pass."""
+    if not repo:
+        return False
+    mine = _git_common(repo)
+    return bool(mine) and mine in {_git_common(common.FORGE), _git_common(common.LIVE_FORGE)} - {None}
+
+
+def c_live_forge_pinned(ctx):
+    """C12 dogfood guard. Always: the live copy is clean at the forge-stable pin. When the target repo is forge itself it also
+    fails closed: the pin must exist, and the run must come from the pinned live copy, never from the copy a Task edits."""
+    dog = targets_forge(getattr(ctx, "repo", None))
+    r = _pin_state()
+    if dog and r["result"] == "fail":
+        r["level"] = "required"
+    if dog and r["result"] == "pass":
+        if os.path.realpath(common.FORGE) != os.path.realpath(common.LIVE_FORGE):
+            return R("fail", f"the target repo is forge itself and this run is from {common.FORGE}, not the pinned copy",
+                     f"run bin/ from the pinned copy: {common.LIVE_FORGE}/bin/checks", level="required")
+        if _toplevel(ctx.repo) == os.path.realpath(common.LIVE_FORGE):
+            return R("fail", "the target repo is forge itself and is the pinned copy a Task would edit",
+                     "build in a separate worktree of forge, not in the pinned copy", level="required")
+    if dog and r["result"] == "fail":
+        r["detail"] = "the target repo is forge itself; " + r["detail"]
+    return r
+
+
+def _toplevel(path):
+    rc, out, _ = common.sh(["git", "-C", path, "rev-parse", "--show-toplevel"], timeout=5)
+    return os.path.realpath(out.strip()) if rc == 0 and out.strip() else None
+
+
+def _pin_state():
+    live = common.LIVE_FORGE
+    if not os.path.exists(os.path.join(live, ".git")):
+        return R("fail", f"{live} is not a git clone", "install the live forge as a clone, or point FORGE_LIVE at it")
+    rc, tag, _ = common.sh(["git", "-C", live, "rev-parse", "forge-stable^{commit}"], timeout=5)
+    if rc != 0:
+        return R("fail", "the forge-stable tag is missing", "pin the live copy: git -C <live forge> tag forge-stable <known-good commit> (tag creation pending PO confirmation)")
+    rc, head, _ = common.sh(["git", "-C", live, "rev-parse", "HEAD"], timeout=5)
+    rc2, dirt, _ = common.sh(["git", "-C", live, "status", "--porcelain"], timeout=5)
+    if rc != 0 or rc2 != 0:
+        return R("fail", "cannot read the live copy's state", f"git -C {live} status", level="required")
+    # The hint is capped at 120 characters, so it carries only the one command that moves the tag (git -C names the folder to
+    # run it in, so it works from anywhere); the detail says in words when to use it.
+    move_tag = f"git -C {live} tag -f forge-stable HEAD"
+    if dirt.strip():
+        return R("fail", f"live copy has local edits: {dirt.strip().splitlines()[0][:40]}; commit or stash them first, then run the fix to move the tag", move_tag, level="required")
+    if head.strip() != tag.strip():
+        return R("fail", f"live copy is at {head.strip()[:10]}, the forge-stable pin is {tag.strip()[:10]}; forge updated on purpose? run the fix to move the tag, else check out forge-stable there", move_tag, level="required")
+    return R("pass", f"pinned at forge-stable ({head.strip()[:10]})")
+
+
 def _routing_hits(node, path=""):
     if isinstance(node, dict):
         for k, v in node.items():
@@ -643,6 +703,7 @@ IMPL = {
     "tier1-route": c_tier1, "no-openrouter-routing": c_no_openrouter, "gh-auth": c_gh_auth, "gh-push": c_gh_push, "ci-read": c_ci_read,
     "vault-path": c_vault_path, "vault-writable": c_vault_writable, "vault-fence": c_vault_fence,
     "remote": c_remote, "ci-workflow": c_ci_workflow, "no-tracked-secrets": c_no_tracked_secrets, "tests-on-main": c_tests_on_main,
+    "live-forge-pinned": c_live_forge_pinned,
     "reviewer-openai": c_reviewer_openai, "reviewer-kimi": c_reviewer_kimi,
     "reviewer-zai": c_reviewer_zai, "reviewer-anthropic": c_reviewer_anthropic, "tier2-zai": c_tier2,
     "tier4-zai": lambda ctx: c_tier2(ctx, "tier4-zai"),
@@ -663,7 +724,7 @@ def select(ctx, only=None):
         sel = [c for c in sel if c.get("quick")]
     if not ctx.project:
         sel = [c for c in sel if c["category"] != "project"]
-    return sel
+    return [c for c in sel if "projects" not in c or ctx.project in c["projects"]]
 
 
 def run(ctx, only=None):
@@ -687,9 +748,10 @@ def run(ctx, only=None):
     results = {}
     for c in sel:
         r = out[c["id"]]
-        if r["result"] == "fail" and c["level"] == "optional":
+        lvl = "required" if r.pop("level", None) == "required" else c["level"]
+        if r["result"] == "fail" and lvl == "optional":
             r["result"] = "warn"
-        results[c["id"]] = dict(r, level=c["level"], category=c["category"])
+        results[c["id"]] = dict(r, level=lvl, category=c["category"])
     return results, round(time.time() - t0, 1)
 
 
@@ -840,7 +902,8 @@ DOC_BEGIN, DOC_END = "<!-- prerequisites:begin (generated by bin/checks --render
 def readme_section():
     reg = registry()
     out = ["## Prerequisites", "Generated from `reference/prerequisites.toml` (`bin/checks --render-docs`). "
-           "Required items block every run; first-use items block a project's first run; optional items warn and forge routes around them.", ""]
+           "Required items block every run; first-use items block a project's first run; optional items warn and forge routes "
+           "around them — an optional check may escalate itself to required when its subject exists, and then it blocks.", ""]
     for lvl, title in (("required", "Required"), ("first-use", "Required on a project's first use"), ("optional", "Optional")):
         out.append(f"- **{title}:** " + ", ".join(f"`{c['id']}`" for c in reg if c["level"] == lvl))
     out += ["", "Modes: `bin/checks` picks **full** on a project's first use (no `[projects.<name>]` or no `_checks.md`), else **quick** "
@@ -854,7 +917,7 @@ def prerequisites_md():
     out = ["---", "type: prerequisites", "generated_from: reference/prerequisites.toml", f"generated_at: {common.iso()}", "---",
            "# Forge prerequisites", "Generated by `bin/checks --render-docs`. Do not edit; change `reference/prerequisites.toml` instead.", ""]
     for lvl, title in (("required", "Required (forge blocks until these pass)"), ("first-use", "Required on a project's first use"),
-                       ("optional", "Optional (forge warns and routes around)")):
+                       ("optional", "Optional (forge warns and routes around; a check may escalate itself to required when its subject exists)")):
         out += [f"## {title}", "| check | category | for | how checked | quick mode |", "|---|---|---|---|---|"]
         out += [f"| [[#{c['id']}]] | {c['category']} | {c['for']} | {c['how']}: {c['run'].replace('|', '/')} | {'yes' if c.get('quick') else 'no'} |"
                 for c in reg if c["level"] == lvl]

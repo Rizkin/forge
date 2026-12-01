@@ -131,7 +131,7 @@ def build(cfg, project, tasks, orch_doc, live_ids=()):
     """The /api/roles payload. `tasks` are board task dicts; `live_ids` the ids running now."""
     path = os.path.join(common.vault_forge(cfg), project, "Roles.md")
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with vault.open_note(cfg, path, "r", encoding="utf-8", errors="replace") as f:
             parsed = parse(f.read())
     except OSError:
         return {"project": project, "found": False, "roles": [], "skills": [], "matrix": {"roles": [], "tasks": []}, "mismatches": [], "unknown_lines": []}
@@ -196,4 +196,4 @@ def build(cfg, project, tasks, orch_doc, live_ids=()):
                                 "cells": {rn: [k for k in t["skills"] if k in table_keys.get(rn, ())] for rn in names if rn in t["roles"]},
                                 "verify": t["verify_skills"], "roles": t["roles"]})
     return {"project": project, "found": True, "roles": roles_out, "skills": sorted(skill_rows.values(), key=lambda r: r["key"]), "matrix": matrix,
-            "mismatches": mism, "verifier_skills": parsed["verifier"], "pending": parsed["pending"], "unknown_lines": parsed["unknown"]}
+            "mismatches": mism, "verifier_skills": parsed["verifier"], "pending": parsed["pending"], "unknown_lines": [(line, "unrecognized role line") for line, _ in parsed["unknown"]]}

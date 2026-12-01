@@ -108,6 +108,8 @@ def prompt(ctx, body):
         info = uidata.prompt(ctx, project, node)
     except uidata.NotFound as ex:
         return 404, {"error": str(ex)}
+    if body.get("decision"):
+        return _run("prompt.decide", f"{project} {node}", lambda: prompts.decide(ctx.cfg, project, node, info["kind"], body))
     why = prompts.problems(text)
     if why:
         return 422, {"error": why}
@@ -115,5 +117,5 @@ def prompt(ctx, body):
     def write():
         if info["sha"] is None and sha is not None:
             raise vault.GuardConflict(node)
-        return 200, {"ok": True, "applied": True, "sha": prompts.write(ctx.cfg, project, node, info["kind"], text, sha)}
+        return prompts.save(ctx.cfg, project, node, info["kind"], text, sha)
     return _run("prompt.save", f"{project} {node}", write)

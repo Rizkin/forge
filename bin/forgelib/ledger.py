@@ -148,8 +148,9 @@ def next_attempt(phase, group, project=None, task=None):
 
 
 def log(phase, role, route, model=None, usage=None, prompt="", output="", outcome="pass", reason="",
-        project=None, task=None, attempt=None):
-    """Record one model call. Never raises; never blocks for long."""
+        project=None, task=None, attempt=None, att_type=None, sig=None, err=None, changed=None):
+    """Record one model call. Never raises; never blocks for long. The optional att_type (build|retry|tier_esc|infra), sig (error
+    signature, 16 hex), err (the failure in words) and changed (what the attempt touched) are the failure budget's inputs (budget.py)."""
     try:
         project, task, ph = context(project, task, phase)
         cfg = common.load_cfg()
@@ -170,6 +171,14 @@ def log(phase, role, route, model=None, usage=None, prompt="", output="", outcom
                    "cost_usd": None if c is None else round(c, 6), "cost_reported_usd": r.get("cost_reported"),
                    "attempt": attempt, "outcome": outcome if outcome in OUTCOMES else "error",
                    "reason": common.redact(reason, 120)}
+            if att_type in ("build", "retry", "tier_esc", "infra"):
+                rec["att_type"] = att_type
+            if sig and re.fullmatch(r"[0-9a-f]{1,16}", str(sig)):
+                rec["sig"] = str(sig)
+            if err:
+                rec["err"] = common.redact(err, 120)
+            if changed:
+                rec["changed"] = common.redact(changed, 120)
             _append(project, task, rec)
     except Exception as ex:
         common.log_error(f"ledger.log {role}", ex)

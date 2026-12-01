@@ -2,7 +2,7 @@
 import glob, json, os, re
 from . import common, prices
 
-ROOT = os.path.expanduser("~/.claude/projects")
+ROOT = os.path.expanduser(os.environ.get("FORGE_TRANSCRIPTS", "~/.claude/projects"))
 
 
 def files(session_id):
